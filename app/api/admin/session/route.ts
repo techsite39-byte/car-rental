@@ -60,6 +60,17 @@ function resetLoginAttempts(keys: string[]) {
   for (const key of keys) loginAttempts.delete(key);
 }
 
+function matchesConfiguredAdminSeed(email: unknown, password: unknown) {
+  if (typeof email !== "string" || typeof password !== "string") return false;
+  const configuredEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+  const configuredPassword = process.env.ADMIN_INITIAL_PASSWORD?.trim();
+  if (!configuredEmail || !configuredPassword) return false;
+  return (
+    configuredEmail === email.trim().toLowerCase() &&
+    configuredPassword === password
+  );
+}
+
 async function verifyWithBackend(email: unknown, password: unknown) {
   const backendUrl = getBackendApiUrl("/api/admin/login");
   if (!backendUrl) return "unavailable";
@@ -145,13 +156,17 @@ export async function POST(request: Request) {
   }
 
   const backendResult = await verifyWithBackend(email, password);
+  const localAdminSeedMatches =
+    process.env.NODE_ENV !== "production" &&
+    backendResult === "unavailable" &&
+    matchesConfiguredAdminSeed(email, password);
   if (backendResult === "rate_limited") {
     return NextResponse.json(
       { error: "Too many login attempts. Please try again later." },
       { status: 429 },
     );
   }
-  if (backendResult === "unavailable") {
+  if (backendResult === "unavailable" && !localAdminSeedMatches) {
     return NextResponse.json(
       {
         error: !getBackendApiUrl("/api/admin/login")
@@ -161,7 +176,7 @@ export async function POST(request: Request) {
       { status: 503 },
     );
   }
-  if (backendResult !== "authenticated") {
+  if (backendResult !== "authenticated" && !localAdminSeedMatches) {
     recordFailedLogin(attemptKeys, now);
     return NextResponse.json(
       { error: "Invalid email or password. Please try again." },
