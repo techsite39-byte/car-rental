@@ -720,6 +720,28 @@
   opacity: 0.72;
 }
 
+.home-booking .searchButton--loading {
+  opacity: 0.88;
+  cursor: wait;
+}
+
+.home-booking .searchSpinner {
+  display: inline-block;
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  animation: searchSpin 0.65s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes searchSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .home-booking .formNote {
   position: relative;
   z-index: 1;
@@ -894,6 +916,48 @@
   box-shadow: 0 0.2rem 0.75rem color-mix(in srgb, var(--accent) 6%, transparent);
 }
 
+.home-booking .dateSummaryDisabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  background: #f4f4f6;
+  border-color: #e5e7eb;
+}
+
+.home-booking .dateSummaryDisabled:hover {
+  background: #f4f4f6;
+  border-color: #e5e7eb;
+  box-shadow: none;
+}
+
+.home-booking .modalStepTag {
+  display: inline-block;
+  padding: 0.18rem 0.65rem;
+  border-radius: 999px;
+  background: var(--soft-red);
+  color: var(--accent);
+  font-size: 0.73rem;
+  font-weight: 680;
+  margin-top: 0.2rem;
+}
+
+.home-booking .modalStepTag--pulse {
+  animation: modalStepGlow 1.8s infinite ease-in-out;
+}
+
+@keyframes modalStepGlow {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+}
+
+.home-booking .modalStepTag--done {
+  background: #f0fdf4;
+  color: #16a34a;
+}
+
 .home-booking .dateSummaryIcon {
   display: grid;
   flex: 0 0 auto;
@@ -1052,6 +1116,16 @@
   display: flex;
   min-height: 17.4rem;
   flex-direction: column;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.home-booking .timePanelActive {
+  border-color: #f3b2b4;
+  box-shadow: 0 0.45rem 1.5rem color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.home-booking .timePanelLocked {
+  opacity: 0.7;
 }
 
 .home-booking .timePanelHeader {

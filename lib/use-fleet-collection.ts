@@ -34,7 +34,7 @@ export function useFleetCollection(
 ) {
   const [items, setItems] = useState<Vehicle[]>(seed);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(seed.length === 0);
 
   useEffect(() => {
     let active = true;

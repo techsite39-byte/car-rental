@@ -1,6 +1,34 @@
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
-import { listBookings, loginAdmin } from "../controllers/adminController.js";
+import {
+  loginAdmin,
+  getOverviewStats,
+  listBookings,
+  getBookingDetails,
+  updateBookingStatus,
+  listCustomers,
+  getCustomerDetails,
+  updateCustomer,
+  deleteCustomer,
+  listDeals,
+  createDeal,
+  updateDeal,
+  deleteDeal,
+  listEnquiries,
+  updateEnquiryStatus,
+  deleteEnquiry,
+  listTestimonials,
+  createTestimonial,
+  updateTestimonial,
+  deleteTestimonial,
+  listGallery,
+  createGalleryItem,
+  updateGalleryItem,
+  deleteGalleryItem,
+  getSettings,
+  updateSettings,
+} from "../controllers/adminController.js";
+import { requireAdminApiToken } from "../middleware/requireAdminApiToken.js";
 
 const adminRoutes = Router();
 const adminLoginLimiter = rateLimit({
@@ -16,7 +44,48 @@ const adminLoginLimiter = rateLimit({
   },
 });
 
+// Admin Auth
 adminRoutes.post("/login", adminLoginLimiter, loginAdmin);
-adminRoutes.get("/bookings", listBookings);
+
+// Overview Dashboard
+adminRoutes.get("/overview", requireAdminApiToken, getOverviewStats);
+
+// Bookings
+adminRoutes.get("/bookings", requireAdminApiToken, listBookings);
+adminRoutes.get("/bookings/:id", requireAdminApiToken, getBookingDetails);
+adminRoutes.patch("/bookings/:id/status", requireAdminApiToken, updateBookingStatus);
+
+// Customers
+adminRoutes.get("/customers", requireAdminApiToken, listCustomers);
+adminRoutes.get("/customers/:id", requireAdminApiToken, getCustomerDetails);
+adminRoutes.patch("/customers/:id", requireAdminApiToken, updateCustomer);
+adminRoutes.delete("/customers/:id", requireAdminApiToken, deleteCustomer);
+
+// Deals
+adminRoutes.get("/deals", requireAdminApiToken, listDeals);
+adminRoutes.post("/deals", requireAdminApiToken, createDeal);
+adminRoutes.patch("/deals/:id", requireAdminApiToken, updateDeal);
+adminRoutes.delete("/deals/:id", requireAdminApiToken, deleteDeal);
+
+// Enquiries
+adminRoutes.get("/enquiries", requireAdminApiToken, listEnquiries);
+adminRoutes.patch("/enquiries/:id", requireAdminApiToken, updateEnquiryStatus);
+adminRoutes.delete("/enquiries/:id", requireAdminApiToken, deleteEnquiry);
+
+// Testimonials
+adminRoutes.get("/testimonials", requireAdminApiToken, listTestimonials);
+adminRoutes.post("/testimonials", requireAdminApiToken, createTestimonial);
+adminRoutes.patch("/testimonials/:id", requireAdminApiToken, updateTestimonial);
+adminRoutes.delete("/testimonials/:id", requireAdminApiToken, deleteTestimonial);
+
+// Gallery
+adminRoutes.get("/gallery", requireAdminApiToken, listGallery);
+adminRoutes.post("/gallery", requireAdminApiToken, createGalleryItem);
+adminRoutes.patch("/gallery/:id", requireAdminApiToken, updateGalleryItem);
+adminRoutes.delete("/gallery/:id", requireAdminApiToken, deleteGalleryItem);
+
+// Settings
+adminRoutes.get("/settings", requireAdminApiToken, getSettings);
+adminRoutes.put("/settings", requireAdminApiToken, updateSettings);
 
 export default adminRoutes;

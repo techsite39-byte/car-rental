@@ -108,6 +108,8 @@
 .footer-social-link svg {
   width: 1.05rem;
   height: 1.05rem;
+  fill: currentColor !important;
+  color: #ffffff !important;
 }
 
 /* --- Columns 2 & 3: Explore & Company --- */

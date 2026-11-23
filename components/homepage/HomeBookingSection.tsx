@@ -126,12 +126,14 @@ function DateSummary({
   value,
   time,
   active,
+  disabled = false,
   onSelect,
 }: {
   field: JourneyField;
   value: string;
   time: string;
   active: boolean;
+  disabled?: boolean;
   onSelect: () => void;
 }) {
   const isPickup = field === "pickup";
@@ -139,16 +141,22 @@ function DateSummary({
 
   return (
     <button
+      aria-disabled={disabled}
       aria-pressed={active}
-      className={`dateSummary ${active ? "dateSummaryActive" : ""}`}
-      onClick={onSelect}
+      className={`dateSummary ${active ? "dateSummaryActive" : ""} ${disabled ? "dateSummaryDisabled" : ""}`}
+      disabled={disabled}
+      onClick={disabled ? undefined : onSelect}
+      title={disabled ? "Please choose pickup date and time first" : undefined}
       type="button"
     >
       <span className="dateSummaryIcon">
         <Icon aria-hidden="true" size={17} />
       </span>
       <span className="dateSummaryContent">
-        <span className="dateSummaryLabel">{isPickup ? "Pickup" : "Drop-off"}</span>
+        <span className="dateSummaryLabel">
+          {isPickup ? "1. Pickup" : "2. Drop-off"}
+          {disabled ? " (Choose pickup first)" : ""}
+        </span>
         <strong>{value ? formatDate(value, { weekday: "short" }) : "Select date"}</strong>
         <span className="dateSummaryTime">{time ? timeSlots.find((slot) => slot.value === time)?.label : "Choose a time"}</span>
       </span>
@@ -162,6 +170,7 @@ function TimeSlotPicker({
   selectedTime,
   pickupDate,
   pickupTime,
+  active,
   onSelect,
 }: {
   field: JourneyField;
@@ -169,13 +178,19 @@ function TimeSlotPicker({
   selectedTime: string;
   pickupDate: string;
   pickupTime: string;
+  active: boolean;
   onSelect: (time: string) => void;
 }) {
   const isPickup = field === "pickup";
   const now = new Date();
   const today = localDateValue(now);
 
+  const isLocked = isPickup
+    ? !selectedDate
+    : !pickupDate || !pickupTime || !selectedDate;
+
   function isDisabled(time: string) {
+    if (isLocked) return true;
     if (isPickup && selectedDate === today) {
       return minutesOfDay(time) <= now.getHours() * 60 + now.getMinutes();
     }
@@ -190,15 +205,36 @@ function TimeSlotPicker({
     return false;
   }
 
+  const statusText = !selectedDate
+    ? isPickup
+      ? "Select pickup date from calendar first"
+      : !pickupDate || !pickupTime
+        ? "Select pickup date & time first"
+        : "Select drop-off date from calendar first"
+    : selectedTime
+      ? `${isPickup ? "Pickup" : "Drop-off"} time selected · ${timeSlots.find((slot) => slot.value === selectedTime)?.label}`
+      : `Choose your ${isPickup ? "pickup" : "drop-off"} time`;
+
   return (
-    <section className="timePanel" aria-label={`${isPickup ? "Pickup" : "Drop-off"} time options`}>
+    <section
+      aria-label={`${isPickup ? "Pickup" : "Drop-off"} time options`}
+      className={`timePanel ${active ? "timePanelActive" : ""} ${isLocked ? "timePanelLocked" : ""}`}
+    >
       <header className="timePanelHeader">
         <span className="timePanelIcon">
           <Clock3 aria-hidden="true" size={17} />
         </span>
         <span>
-          <strong>{isPickup ? "Pickup Time" : "Drop-off Time"}</strong>
-          <small>{selectedDate ? formatDate(selectedDate) : "Select a date first"}</small>
+          <strong>{isPickup ? "1. Pickup Time" : "2. Drop-off Time"}</strong>
+          <small>
+            {!selectedDate
+              ? isPickup
+                ? "Select pickup date first"
+                : !pickupDate || !pickupTime
+                  ? "Select pickup first"
+                  : "Select drop-off date first"
+              : formatDate(selectedDate)}
+          </small>
         </span>
       </header>
       <div className="timeGrid">
@@ -220,9 +256,7 @@ function TimeSlotPicker({
       </div>
       <p className="timePanelSelection" aria-live="polite">
         <Check aria-hidden="true" size={14} />
-        {selectedTime
-          ? `${isPickup ? "Pickup" : "Drop-off"} time selected · ${timeSlots.find((slot) => slot.value === selectedTime)?.label}`
-          : `Choose your ${isPickup ? "pickup" : "drop-off"} time`}
+        {statusText}
       </p>
     </section>
   );
@@ -249,9 +283,12 @@ function JourneyDatePicker({
   onDateSelect: (field: JourneyField, value: string) => void;
   onTimeSelect: (field: JourneyField, value: string) => void;
 }) {
-  const [activeField, setActiveField] = useState<JourneyField>(initialField);
+  const pickupComplete = Boolean(pickupDate && pickupTime);
+  const [activeField, setActiveField] = useState<JourneyField>(
+    !pickupComplete ? "pickup" : initialField,
+  );
   const [visibleMonth, setVisibleMonth] = useState(() => {
-    const selected = initialField === "pickup" ? pickupDate : dropoffDate;
+    const selected = (!pickupComplete || activeField === "pickup") ? pickupDate : dropoffDate;
     const date = selected ? parseLocalDate(selected) : todayAtMidnight();
     return new Date(date.getFullYear(), date.getMonth(), 1);
   });
@@ -279,6 +316,9 @@ function JourneyDatePicker({
   }, [onClose]);
 
   function selectField(field: JourneyField) {
+    if (field === "dropoff" && (!pickupDate || !pickupTime)) {
+      return;
+    }
     setActiveField(field);
     const selected = field === "pickup" ? pickupDate : dropoffDate;
     if (selected) {
@@ -289,8 +329,23 @@ function JourneyDatePicker({
 
   function selectDay(day: number) {
     const date = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth(), day);
-    onDateSelect(activeField, localDateValue(date));
-    if (activeField === "pickup") setActiveField("dropoff");
+    const dateValue = localDateValue(date);
+    onDateSelect(activeField, dateValue);
+    // Keep activeField on pickup after picking date so user chooses pickup time next!
+  }
+
+  function handleTimeSelect(field: JourneyField, time: string) {
+    onTimeSelect(field, time);
+    if (field === "pickup") {
+      // Pickup date and time are now chosen! Smoothly advance to drop-off.
+      setActiveField("dropoff");
+      const nextMonthDate = dropoffDate
+        ? parseLocalDate(dropoffDate)
+        : pickupDate
+          ? parseLocalDate(pickupDate)
+          : todayAtMidnight();
+      setVisibleMonth(new Date(nextMonthDate.getFullYear(), nextMonthDate.getMonth(), 1));
+    }
   }
 
   function dayIsDisabled(day: number) {
@@ -321,7 +376,23 @@ function JourneyDatePicker({
           </span>
           <span className="modalTitle">
             <h2 id="journey-picker-heading">Plan Your Journey</h2>
-            <p>Choose your pickup and drop-off</p>
+            <p className="modalSubtitle">
+              {activeField === "pickup" ? (
+                !pickupDate ? (
+                  <span className="modalStepTag">Step 1: Choose pickup date on calendar</span>
+                ) : !pickupTime ? (
+                  <span className="modalStepTag modalStepTag--pulse">Step 1: Choose pickup time</span>
+                ) : (
+                  <span className="modalStepTag">Pickup selected · Ready for drop-off</span>
+                )
+              ) : !dropoffDate ? (
+                <span className="modalStepTag">Step 2: Choose drop-off date on calendar</span>
+              ) : !dropoffTime ? (
+                <span className="modalStepTag modalStepTag--pulse">Step 2: Choose drop-off time</span>
+              ) : (
+                <span className="modalStepTag modalStepTag--done">Dates and times selected · Ready to confirm</span>
+              )}
+            </p>
           </span>
           <button
             aria-label="Close date and time picker"
@@ -347,6 +418,7 @@ function JourneyDatePicker({
           </span>
           <DateSummary
             active={activeField === "dropoff"}
+            disabled={!pickupDate || !pickupTime}
             field="dropoff"
             onSelect={() => selectField("dropoff")}
             time={dropoffTime}
@@ -430,16 +502,18 @@ function JourneyDatePicker({
           </section>
 
           <TimeSlotPicker
+            active={activeField === "pickup"}
             field="pickup"
-            onSelect={(time) => onTimeSelect("pickup", time)}
+            onSelect={(time) => handleTimeSelect("pickup", time)}
             pickupDate={pickupDate}
             pickupTime={pickupTime}
             selectedDate={pickupDate}
             selectedTime={pickupTime}
           />
           <TimeSlotPicker
+            active={activeField === "dropoff"}
             field="dropoff"
-            onSelect={(time) => onTimeSelect("dropoff", time)}
+            onSelect={(time) => handleTimeSelect("dropoff", time)}
             pickupDate={pickupDate}
             pickupTime={pickupTime}
             selectedDate={dropoffDate}
@@ -490,6 +564,7 @@ export function HomeBookingSection() {
   const [dropoffTime, setDropoffTime] = useState("");
   const [activeField, setActiveField] = useState<JourneyField>("pickup");
   const [isPickerOpen, setIsPickerOpen] = useState(false);
+  const [isSearching, setIsSearching] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const selectedDeal = deals.find((item) => item.id === deal) ?? deals[0];
   const visiblePromotions = [-2, -1, 0, 1, 2].map((position) => {
@@ -519,6 +594,10 @@ export function HomeBookingSection() {
   }, []);
 
   useEffect(() => {
+    router.prefetch("/cars-rental");
+  }, [router]);
+
+  useEffect(() => {
     if (isPromotionPaused) return;
 
     const interval = window.setInterval(() => {
@@ -529,7 +608,8 @@ export function HomeBookingSection() {
   }, [isPromotionPaused]);
 
   function openPicker(field: JourneyField, trigger: HTMLButtonElement) {
-    setActiveField(field);
+    const targetField = field === "dropoff" && (!pickupDate || !pickupTime) ? "pickup" : field;
+    setActiveField(targetField);
     setIsPickerOpen(true);
     pickerTriggerRef.current = trigger;
   }
@@ -650,6 +730,7 @@ export function HomeBookingSection() {
       phone: `+91${phoneDigits}`,
       dealType: selectedDeal.label,
     });
+    setIsSearching(true);
     router.push(`/cars-rental?${query.toString()}`);
   }
 
@@ -895,10 +976,23 @@ export function HomeBookingSection() {
                   {errors.dropoff ? <small className="fieldError" id="home-booking-dropoff-error" role="alert">{errors.dropoff}</small> : null}
                 </label>
               </div>
-              <button className="searchButton" type="submit">
-                <Search aria-hidden="true" size={17} />
-                <span>Search Car</span>
-                <ChevronRight aria-hidden="true" size={17} />
+              <button
+                className={`searchButton ${isSearching ? "searchButton--loading" : ""}`}
+                disabled={isSearching}
+                type="submit"
+              >
+                {isSearching ? (
+                  <>
+                    <span aria-hidden="true" className="searchSpinner" />
+                    <span>Searching Cars...</span>
+                  </>
+                ) : (
+                  <>
+                    <Search aria-hidden="true" size={17} />
+                    <span>Search Car</span>
+                    <ChevronRight aria-hidden="true" size={17} />
+                  </>
+                )}
               </button>
             </div>
           </form>

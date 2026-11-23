@@ -5,11 +5,11 @@ import { useEffect, useState } from "react";
 import "./fleet-banner-slider.css";
 
 const slides = [
-  { src: "/slide1.png", alt: "EPICDRIVE featured vehicle" },
-  { src: "/slide2.png", alt: "EPICDRIVE featured vehicle" },
-  { src: "/slide3.png", alt: "EPICDRIVE featured vehicle" },
-  { src: "/slide4.png", alt: "EPICDRIVE featured vehicle" },
-  { src: "/slide5.png", alt: "EPICDRIVE featured vehicle" },
+  { src: "/archive/slide1.webp", alt: "EPICDRIVE featured vehicle" },
+  { src: "/archive/slide2.webp", alt: "EPICDRIVE featured vehicle" },
+  { src: "/archive/slide3.webp", alt: "EPICDRIVE featured vehicle" },
+  { src: "/archive/slide4.webp", alt: "EPICDRIVE featured vehicle" },
+  { src: "/archive/slide5.webp", alt: "EPICDRIVE featured vehicle" },
 ] as const;
 
 export function FleetBannerSlider() {

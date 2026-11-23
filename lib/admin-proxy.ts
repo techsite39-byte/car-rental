@@ -1,0 +1,218 @@
+import { NextResponse } from "next/server";
+import { hasAdminSession } from "@/lib/admin-session";
+import {
+  BACKEND_API_URL_ERROR,
+  getBackendApiUrl,
+} from "@/lib/backend-api-url";
+
+async function dispatchLocalBackend(
+  path: string,
+  options?: {
+    method?: string;
+    body?: unknown;
+    searchParams?: URLSearchParams;
+  },
+) {
+  try {
+    const uri = process.env.MONGODB_URI?.trim();
+    if (!uri) {
+      return NextResponse.json({ error: "MONGODB_URI is not configured." }, { status: 503 });
+    }
+
+    // @ts-expect-error dynamic import from backend node_modules
+    const mongooseModule = await import("../../backend/node_modules/mongoose/index.js").catch(() => null);
+    if (!mongooseModule) {
+      return NextResponse.json({ error: "Database driver unavailable." }, { status: 503 });
+    }
+
+    const mongoose = mongooseModule.default || mongooseModule;
+    if (mongoose.connection.readyState !== 1) {
+      await mongoose.connect(uri, {
+        dbName: "epicdrive",
+        connectTimeoutMS: 5000,
+        serverSelectionTimeoutMS: 10_000,
+      });
+    }
+
+    const adminController = await import("../backend/src/controllers/adminController.js");
+    const method = (options?.method ?? "GET").toUpperCase();
+    const query: Record<string, string> = {};
+    if (options?.searchParams) {
+      options.searchParams.forEach((v, k) => {
+        query[k] = v;
+      });
+    }
+
+    const cleanPath = path.split("?")[0];
+    const segments = cleanPath.split("/").filter(Boolean);
+    const isPublic = segments[1] !== "admin";
+    const resource = isPublic ? segments[1] : segments[2];
+    const id = isPublic ? segments[2] : segments[3];
+    const subAction = isPublic ? segments[3] : segments[4];
+
+    let statusCode = 200;
+    let responseData: unknown = { error: "Endpoint not found." };
+    const res = {
+      status(c: number) {
+        statusCode = c;
+        return res;
+      },
+      json(d: unknown) {
+        responseData = d;
+        return res;
+      },
+    };
+    const req = {
+      params: { id, ...(id ? { identifier: id } : {}) },
+      query,
+      body: options?.body ?? {},
+      get(header: string) {
+        if (/token|key/i.test(header)) return process.env.ADMIN_API_TOKEN || "replace-with-a-random-token";
+        return "";
+      },
+    };
+
+    if (isPublic) {
+      if (resource === "deals") await adminController.listPublicDeals(req, res);
+      else if (resource === "enquiries" && method === "POST") await adminController.createPublicEnquiry(req, res);
+      else if (resource === "testimonials") await adminController.listPublicTestimonials(req, res);
+      else if (resource === "gallery") await adminController.listPublicGallery(req, res);
+      else if (resource === "settings") await adminController.getPublicSettings(req, res);
+    } else {
+      if (resource === "overview" && method === "GET") {
+        await adminController.getOverviewStats(req, res);
+      } else if (resource === "bookings") {
+        if (!id && method === "GET") await adminController.listBookings(req, res);
+        else if (id && subAction === "status" && method === "PATCH") await adminController.updateBookingStatus(req, res);
+        else if (id && method === "GET") await adminController.getBookingDetails(req, res);
+      } else if (resource === "customers") {
+        if (!id && method === "GET") await adminController.listCustomers(req, res);
+        else if (id && method === "GET") await adminController.getCustomerDetails(req, res);
+        else if (id && method === "PATCH") await adminController.updateCustomer(req, res);
+        else if (id && method === "DELETE") await adminController.deleteCustomer(req, res);
+      } else if (resource === "deals") {
+        if (!id && method === "GET") await adminController.listDeals(req, res);
+        else if (!id && method === "POST") await adminController.createDeal(req, res);
+        else if (id && method === "PATCH") await adminController.updateDeal(req, res);
+        else if (id && method === "DELETE") await adminController.deleteDeal(req, res);
+      } else if (resource === "enquiries") {
+        if (!id && method === "GET") await adminController.listEnquiries(req, res);
+        else if (id && method === "PATCH") await adminController.updateEnquiryStatus(req, res);
+        else if (id && method === "DELETE") await adminController.deleteEnquiry(req, res);
+      } else if (resource === "testimonials") {
+        if (!id && method === "GET") await adminController.listTestimonials(req, res);
+        else if (!id && method === "POST") await adminController.createTestimonial(req, res);
+        else if (id && method === "PATCH") await adminController.updateTestimonial(req, res);
+        else if (id && method === "DELETE") await adminController.deleteTestimonial(req, res);
+      } else if (resource === "gallery") {
+        if (!id && method === "GET") await adminController.listGallery(req, res);
+        else if (!id && method === "POST") await adminController.createGalleryItem(req, res);
+        else if (id && method === "PATCH") await adminController.updateGalleryItem(req, res);
+        else if (id && method === "DELETE") await adminController.deleteGalleryItem(req, res);
+      } else if (resource === "settings") {
+        if (method === "GET") await adminController.getSettings(req, res);
+        else if (method === "PUT") await adminController.updateSettings(req, res);
+      }
+    }
+
+    return NextResponse.json(responseData, { status: statusCode });
+  } catch (err: unknown) {
+    console.error("Local backend dispatcher error.", err);
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Internal fallback error." },
+      { status: 500 },
+    );
+  }
+}
+
+export async function proxyAdminBackend(
+  path: string,
+  options?: {
+    method?: string;
+    body?: unknown;
+    searchParams?: URLSearchParams;
+  },
+) {
+  if (!(await hasAdminSession())) {
+    return NextResponse.json(
+      { error: "Admin authorization required." },
+      { status: 401 },
+    );
+  }
+
+  const urlPath = options?.searchParams
+    ? `${path}?${options.searchParams.toString()}`
+    : path;
+
+  const backendUrl = getBackendApiUrl(urlPath);
+  const token = process.env.ADMIN_API_TOKEN?.trim() || "replace-with-a-random-token";
+
+  if (backendUrl) {
+    const headers: Record<string, string> = {
+      "x-admin-api-token": token,
+      "X-Admin-API-Key": token,
+    };
+
+    const init: RequestInit = {
+      method: options?.method ?? "GET",
+      headers,
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    };
+
+    if (options?.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(options.body);
+    }
+
+    try {
+      const response = await fetch(backendUrl, init);
+      const payload = await response.json().catch(() => ({}));
+      return NextResponse.json(payload, { status: response.status });
+    } catch {
+      // Backend on port 5000 not reachable; fall through to local database dispatcher
+    }
+  }
+
+  return dispatchLocalBackend(path, options);
+}
+
+export async function proxyPublicBackend(
+  path: string,
+  options?: {
+    method?: string;
+    body?: unknown;
+    searchParams?: URLSearchParams;
+  },
+) {
+  const urlPath = options?.searchParams
+    ? `${path}?${options.searchParams.toString()}`
+    : path;
+
+  const backendUrl = getBackendApiUrl(urlPath);
+
+  if (backendUrl) {
+    const headers: Record<string, string> = {};
+    const init: RequestInit = {
+      method: options?.method ?? "GET",
+      headers,
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    };
+
+    if (options?.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(options.body);
+    }
+
+    try {
+      const response = await fetch(backendUrl, init);
+      const payload = await response.json().catch(() => ({}));
+      return NextResponse.json(payload, { status: response.status });
+    } catch {
+      // Backend unreachable; fall through to local database dispatcher
+    }
+  }
+
+  return dispatchLocalBackend(path, options);
+}

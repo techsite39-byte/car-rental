@@ -5,13 +5,24 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   ArrowUpRight,
+  Calendar,
   CarFront,
   Check,
+  CheckCheck,
   CircleDollarSign,
+  Clock,
+  Edit,
+  Eye,
+  Mail,
+  MessageSquare,
   Plus,
   Search,
+  ShieldAlert,
+  ShieldCheck,
+  Star,
   Trash2,
   UsersRound,
+  X,
 } from "lucide-react";
 import {
   useEffect,
@@ -21,7 +32,6 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { deals as seedDeals } from "@/data/deals";
 import { siteConfig } from "@/data/site";
 import {
   vehicles as seedVehicles,
@@ -30,15 +40,11 @@ import {
   type VehicleCategory,
 } from "@/data/vehicles";
 import {
-  adminRepositories,
-  createRecordId,
-  type BookingRequest,
-  type BookingStatus,
-  type ContactEnquiry,
-  type EnquiryStatus,
-  type ManagedDeal,
+  DEFAULT_SOCIAL_PLATFORMS,
+  SETTINGS_STORAGE_KEY,
+  SETTINGS_CHANGE_EVENT,
+  type SocialPlatformConfig,
 } from "@/lib/admin-data";
-import { useAdminCollection } from "@/lib/use-admin-collection";
 import { notifyFleetChange, useFleetCollection } from "@/lib/use-fleet-collection";
 import { formatINR } from "@/lib/currency";
 
@@ -61,6 +67,25 @@ const dateFormatter = new Intl.DateTimeFormat("en-IN", {
   timeStyle: "short",
 });
 
+function displayDate(iso?: string) {
+  if (!iso) return "—";
+  try {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? iso : dateFormatter.format(d);
+  } catch {
+    return iso;
+  }
+}
+
+function slugify(text: string) {
+  return text
+    .toLowerCase()
+    .replace(/[^\w\s-]/g, "")
+    .replace(/\s+/g, "-")
+    .replace(/--+/g, "-")
+    .trim();
+}
+
 interface VehicleFormValue {
   brand: string;
   model: string;
@@ -73,6 +98,7 @@ interface VehicleFormValue {
   acceleration: string;
   transmission: string;
   fuelType: string;
+  registrationNumber: string;
   description: string;
   image: string;
   available: boolean;
@@ -92,6 +118,7 @@ const emptyVehicle: VehicleFormValue = {
   acceleration: "",
   transmission: "",
   fuelType: "Petrol",
+  registrationNumber: "",
   description: "",
   image: "",
   available: true,
@@ -102,36 +129,23 @@ const emptyVehicle: VehicleFormValue = {
 function vehicleToForm(vehicle: Vehicle): VehicleFormValue {
   return {
     brand: vehicle.brand,
-    model: vehicle.model ?? vehicle.name,
+    model: vehicle.model,
     name: vehicle.name,
     slug: vehicle.slug,
     category: vehicle.category,
     pricePerDay: String(vehicle.pricePerDay),
     seats: String(vehicle.seats),
-    horsepower: String(vehicle.horsepower ?? ""),
-    acceleration: String(vehicle.acceleration ?? ""),
+    horsepower: vehicle.horsepower ? String(vehicle.horsepower) : "",
+    acceleration: vehicle.acceleration ? String(vehicle.acceleration) : "",
     transmission: vehicle.transmission ?? "",
     fuelType: vehicle.fuelType,
+    registrationNumber: (vehicle as { registrationNumber?: string }).registrationNumber ?? "",
     description: vehicle.description,
     image: vehicle.image,
     available: vehicle.available,
-    featured: vehicle.featured ?? false,
+    featured: Boolean(vehicle.featured),
     showInFleet: vehicle.showInFleet !== false,
   };
-}
-
-function slugify(value: string) {
-  return value
-    .normalize("NFKD")
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
-}
-
-function displayDate(value: string) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "Date unavailable" : dateFormatter.format(date);
 }
 
 function PageIntro({
@@ -220,6 +234,44 @@ function StatCard({
   );
 }
 
+function StatusBadge({ status }: { status: string }) {
+  return <span className={`admin-status admin-status--${status}`}>{status.replace("-", " ")}</span>;
+}
+
+function EmptyState({ title, detail }: { title: string; detail: string }) {
+  return (
+    <div className="admin-empty-state">
+      <span>
+        <Search size={19} />
+      </span>
+      <strong>{title}</strong>
+      <p>{detail}</p>
+    </div>
+  );
+}
+
+function Field({
+  label,
+  required,
+  children,
+  className = "",
+}: {
+  label: string;
+  required?: boolean;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <label className={`admin-field ${className}`}>
+      <span>
+        {label}
+        {required ? <em> *</em> : null}
+      </span>
+      {children}
+    </label>
+  );
+}
+
 export function AdminWorkspace({ page }: { page: WorkspacePage }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -228,110 +280,41 @@ export function AdminWorkspace({ page }: { page: WorkspacePage }) {
     error: vehiclesError,
     loading: vehiclesLoading,
   } = useFleetCollection([], { includeHidden: true });
-  const { items: localBookings, error: localBookingsError } = useAdminCollection(
-    adminRepositories.bookings,
-    [],
-  );
-  const [remoteBookings, setRemoteBookings] = useState<BookingRequest[]>([]);
-  const [remoteBookingsError, setRemoteBookingsError] = useState("");
-  const [remoteBookingsLoaded, setRemoteBookingsLoaded] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    fetch("/api/admin/bookings", { cache: "no-store" })
-      .then(async (response) => {
-        const payload = await response.json().catch(() => null);
-        if (!response.ok) throw new Error(payload?.error ?? "Unable to load saved bookings.");
-        const mapped = Array.isArray(payload?.bookings)
-          ? payload.bookings.map((booking: Record<string, unknown>) => ({
-              id: String(booking.bookingReference ?? booking.bookingId ?? booking._id),
-              customerName: String(booking.customerName ?? ""),
-              email: String(booking.customerEmail ?? ""),
-              phone: String(booking.customerPhone ?? ""),
-              vehicleId: String(booking.vehicleId ?? ""),
-              vehicleName: String(booking.vehicleName ?? ""),
-              vehicleSlug: String(booking.vehicleId ?? ""),
-              pickupLocation: String(booking.pickupLocation ?? ""),
-              returnLocation: String(booking.returnLocation ?? ""),
-              pickupDate: String(booking.pickupDateTime ?? ""),
-              returnDate: String(booking.returnDateTime ?? ""),
-              driverPreference: booking.rentalType === "chauffeur" ? "chauffeur" : "self-drive",
-              submittedAt: String(booking.createdAt ?? ""),
-              status: booking.status === "cancelled" ? "cancelled" : booking.status === "confirmed" ? "reviewed" : "pending",
-              bookingId: String(booking.bookingId ?? booking.bookingReference ?? ""),
-              totalAmount: Number(booking.totalAmount ?? 0),
-              advanceAmount: Number(booking.advanceAmount ?? 500),
-              remainingAmount: Number(booking.remainingAmount ?? 0),
-              paymentStatus: String(booking.paymentStatus ?? "pending"),
-            })) as BookingRequest[]
-          : [];
-        if (active) {
-          setRemoteBookings(mapped);
-          setRemoteBookingsLoaded(true);
-        }
-      })
-      .catch((cause: unknown) => {
-        if (active) {
-          setRemoteBookingsError(cause instanceof Error ? cause.message : "Unable to load saved bookings.");
-          setRemoteBookingsLoaded(true);
-        }
-      });
-    return () => { active = false; };
-  }, []);
-  const bookings = remoteBookingsLoaded ? remoteBookings : localBookings;
-  const bookingsError = remoteBookingsError || localBookingsError;
-  const { items: enquiries, error: enquiriesError } = useAdminCollection(
-    adminRepositories.enquiries,
-    [],
-  );
-  const { items: deals, error: dealsError } = useAdminCollection(
-    adminRepositories.deals,
-    seedDeals.map((deal) => ({ ...deal, slug: deal.id, active: true })),
-  );
 
   const content = (() => {
     switch (page) {
       case "overview":
-        return (
-          <Overview
-            vehicles={vehicles}
-            vehiclesError={vehiclesError}
-            vehiclesLoading={vehiclesLoading}
-          />
-        );
+        return <Overview vehicles={vehicles} vehiclesError={vehiclesError} vehiclesLoading={vehiclesLoading} />;
       case "fleet":
         return (
           <FleetManagement
             error={vehiclesError}
             loading={vehiclesLoading}
-            vehicles={vehicles}
             onDelete={(vehicle) => {
-              if (
-                window.confirm(
-                  `Delete ${vehicle.brand} ${vehicle.name} from the fleet?`,
-                )
-              ) {
+              if (window.confirm(`Delete ${vehicle.brand} ${vehicle.name} from the fleet?`)) {
                 void fetch(`/api/fleet/${encodeURIComponent(vehicle.id)}`, {
                   method: "DELETE",
-                }).then(async (response) => {
-                  const result = await response.json().catch(() => null);
-                  if (!response.ok) {
-                    throw new Error(result?.error ?? "Unable to delete the vehicle.");
-                  }
-                  window.dispatchEvent(new Event("epicdrive-fleet-data"));
-                }).catch((cause: unknown) => {
-                  window.alert(cause instanceof Error ? cause.message : "Unable to delete the vehicle.");
-                });
+                })
+                  .then(async (response) => {
+                    const result = await response.json().catch(() => null);
+                    if (!response.ok) {
+                      throw new Error(result?.error ?? "Unable to delete the vehicle.");
+                    }
+                    notifyFleetChange();
+                  })
+                  .catch((cause: unknown) => {
+                    window.alert(cause instanceof Error ? cause.message : "Unable to delete the vehicle.");
+                  });
               }
             }}
+            vehicles={vehicles}
           />
         );
-      case "vehicle-form":
-        {
-          const id = pathname.endsWith("/new")
-            ? ""
-            : decodeURIComponent(pathname.split("/").at(-2) ?? "");
-          const editVehicle = vehicles.find((vehicle) => vehicle.id === id);
+      case "vehicle-form": {
+        const id = pathname.endsWith("/new")
+          ? ""
+          : decodeURIComponent(pathname.split("/").at(-2) ?? "");
+        const editVehicle = vehicles.find((vehicle) => vehicle.id === id);
         return (
           <VehicleForm
             error={vehiclesError}
@@ -342,28 +325,15 @@ export function AdminWorkspace({ page }: { page: WorkspacePage }) {
             vehiclesLoading={vehiclesLoading}
           />
         );
-        }
+      }
       case "bookings":
-        return (
-          <BookingsManagement
-            bookings={bookings}
-            error={bookingsError}
-            vehiclesError={vehiclesError}
-          />
-        );
+        return <BookingsManagement />;
       case "customers":
-        return (
-          <CustomersManagement
-            bookings={bookings}
-            bookingsError={bookingsError}
-            enquiries={enquiries}
-            enquiriesError={enquiriesError}
-          />
-        );
+        return <CustomersManagement />;
       case "deals":
-        return <DealsManagement deals={deals} error={dealsError} />;
+        return <DealsManagement />;
       case "enquiries":
-        return <EnquiriesManagement enquiries={enquiries} error={enquiriesError} />;
+        return <EnquiriesManagement />;
       case "testimonials":
         return <TestimonialsManagement />;
       case "gallery":
@@ -376,6 +346,50 @@ export function AdminWorkspace({ page }: { page: WorkspacePage }) {
   return <div className="admin-workspace">{content}</div>;
 }
 
+// =============================================================================
+// SECTION 1: OVERVIEW DASHBOARD
+// =============================================================================
+interface OverviewData {
+  metrics: {
+    totalVehicles: number;
+    availableVehicles: number;
+    unpublishedVehicles: number;
+    totalBookings: number;
+    pendingBookings: number;
+    confirmedBookings: number;
+    completedBookings: number;
+    cancelledBookings: number;
+    totalCustomers: number;
+    verifiedRevenue: number;
+    newEnquiries: number;
+  };
+  recentBookings: Array<{
+    _id: string;
+    bookingReference: string;
+    customerName: string;
+    customerPhone?: string;
+    vehicleName: string;
+    pickupDateTime: string;
+    totalAmount: number;
+    status: string;
+    paymentStatus: string;
+    createdAt: string;
+  }>;
+  recentCustomers: Array<{
+    _id: string;
+    name: string;
+    email: string;
+    phone?: string;
+    status: string;
+    createdAt: string;
+  }>;
+  monthlyTrends: Array<{
+    label: string;
+    bookings: number;
+    revenue: number;
+  }>;
+}
+
 function Overview({
   vehicles,
   vehiclesError,
@@ -385,130 +399,311 @@ function Overview({
   vehiclesError: string;
   vehiclesLoading: boolean;
 }) {
+  const [data, setData] = useState<OverviewData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/admin/overview", { cache: "no-store" })
+      .then(async (res) => {
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(payload?.error ?? "Unable to load overview data.");
+        if (active) {
+          setData(payload);
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setError(err instanceof Error ? err.message : "Failed to load overview data.");
+          setLoading(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const publicVehicles = vehicles.filter(({ showInFleet }) => showInFleet !== false);
   const availableVehicles = publicVehicles.filter(({ available }) => available);
-  const hiddenVehicles = vehicles.length - publicVehicles.length;
+
+  const m = data?.metrics;
 
   return (
     <>
       <PageIntro
-        description="A live snapshot of vehicles stored in the shared fleet catalogue."
-        eyebrow="YOUR BUSINESS AT A GLANCE"
-        title="Good day. Here’s the latest."
         action={
           <span className="admin-date-chip">
             <Check aria-hidden="true" size={15} />
-            Live fleet data
+            Live MongoDB Data
           </span>
         }
+        description="A live, real-time snapshot of your fleet, verified revenue, bookings, customers, and enquiries."
+        eyebrow="YOUR BUSINESS AT A GLANCE"
+        title="Admin Overview"
       />
-      {vehiclesError ? <ErrorNotice>{vehiclesError}</ErrorNotice> : null}
+
+      {error ? <ErrorNotice>{error}</ErrorNotice> : null}
+
       <div className="admin-stats-grid">
         <StatCard
-          detail="Shown in the public fleet"
+          detail="Total vehicles registered"
           icon={CarFront}
-          label="Public vehicles"
-          value={vehiclesError ? "—" : vehiclesLoading ? "…" : publicVehicles.length}
+          label="Total Vehicles"
+          value={loading ? "…" : m?.totalVehicles ?? vehicles.length}
         />
         <StatCard
-          detail="Available to request"
+          detail="Ready for rental"
           icon={Check}
-          label="Available vehicles"
-          value={vehiclesError ? "—" : vehiclesLoading ? "…" : availableVehicles.length}
+          label="Available Fleet"
+          value={loading ? "…" : m?.availableVehicles ?? availableVehicles.length}
         />
         <StatCard
-          detail="Hidden from public fleet pages"
-          icon={CarFront}
-          label="Unpublished vehicles"
-          value={vehiclesError ? "—" : vehiclesLoading ? "…" : hiddenVehicles}
+          detail="All time bookings"
+          icon={Calendar}
+          label="Total Bookings"
+          value={loading ? "…" : m?.totalBookings ?? 0}
+        />
+        <StatCard
+          detail="Awaiting review"
+          icon={Clock}
+          label="Pending Bookings"
+          value={loading ? "…" : m?.pendingBookings ?? 0}
+        />
+        <StatCard
+          detail="Active confirmed trips"
+          icon={CheckCheck}
+          label="Confirmed"
+          value={loading ? "…" : m?.confirmedBookings ?? 0}
+        />
+        <StatCard
+          detail="Completed journeys"
+          icon={ShieldCheck}
+          label="Completed"
+          value={loading ? "…" : m?.completedBookings ?? 0}
+        />
+        <StatCard
+          detail="Registered clients"
+          icon={UsersRound}
+          label="Total Customers"
+          value={loading ? "…" : m?.totalCustomers ?? 0}
+        />
+        <StatCard
+          detail="Verified gateway payments"
+          icon={CircleDollarSign}
+          label="Verified Revenue"
+          value={loading ? "…" : formatINR(m?.verifiedRevenue ?? 0)}
+        />
+        <StatCard
+          detail="Awaiting response"
+          icon={MessageSquare}
+          label="New Enquiries"
+          value={loading ? "…" : m?.newEnquiries ?? 0}
         />
       </div>
 
       <div className="admin-quick-actions">
         <Link href="/admin/fleet/new">
-          <span className="admin-quick-actions__icon"><Plus size={17} /></span>
-          <span><strong>Add a vehicle</strong><small>Grow your fleet</small></span>
+          <span className="admin-quick-actions__icon">
+            <Plus size={17} />
+          </span>
+          <span>
+            <strong>Add a vehicle</strong>
+            <small>Grow your fleet</small>
+          </span>
           <ArrowUpRight aria-hidden="true" size={17} />
         </Link>
-        <Link href="/admin/fleet">
-          <span className="admin-quick-actions__icon"><CarFront size={17} /></span>
-          <span><strong>Review public fleet</strong><small>Check listings and visibility</small></span>
+        <Link href="/admin/bookings">
+          <span className="admin-quick-actions__icon">
+            <Calendar size={17} />
+          </span>
+          <span>
+            <strong>Manage bookings</strong>
+            <small>Review customer journeys</small>
+          </span>
           <ArrowUpRight aria-hidden="true" size={17} />
         </Link>
-        <Link href="/admin/deals">
-          <span className="admin-quick-actions__icon"><CircleDollarSign size={17} /></span>
-          <span><strong>Manage deals</strong><small>Review active public offers</small></span>
+        <Link href="/admin/customers">
+          <span className="admin-quick-actions__icon">
+            <UsersRound size={17} />
+          </span>
+          <span>
+            <strong>View customers</strong>
+            <small>Client profiles &amp; history</small>
+          </span>
+          <ArrowUpRight aria-hidden="true" size={17} />
+        </Link>
+        <Link href="/admin/enquiries">
+          <span className="admin-quick-actions__icon">
+            <Mail size={17} />
+          </span>
+          <span>
+            <strong>Contact enquiries</strong>
+            <small>New customer inquiries</small>
+          </span>
           <ArrowUpRight aria-hidden="true" size={17} />
         </Link>
       </div>
 
+      {/* Monthly Booking and Revenue Chart */}
+      {data?.monthlyTrends && data.monthlyTrends.length > 0 ? (
+        <section className="admin-panel">
+          <div className="admin-panel__heading">
+            <div>
+              <p className="admin-eyebrow">ANALYTICS</p>
+              <h3>Booking &amp; Revenue Trends</h3>
+            </div>
+            <span className="admin-date-chip">Last 6 Months</span>
+          </div>
+
+          <div className="admin-analytics-chart">
+            <div className="admin-chart-bars">
+              {data.monthlyTrends.map((trend) => {
+                const maxBookings = Math.max(
+                  1,
+                  ...data.monthlyTrends.map((t) => t.bookings),
+                );
+                const heightPct = Math.max(
+                  8,
+                  Math.round((trend.bookings / maxBookings) * 100),
+                );
+                return (
+                  <div className="admin-chart-col" key={trend.label}>
+                    <span style={{ fontSize: "0.62rem", fontWeight: 600 }}>
+                      {trend.bookings}
+                    </span>
+                    <div
+                      className="admin-chart-bar-visual"
+                      style={{ height: `${heightPct}%` }}
+                      title={`${trend.bookings} bookings (${formatINR(trend.revenue)})`}
+                    />
+                    <span className="admin-chart-bar-label">{trend.label}</span>
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.68rem", color: "var(--admin-muted)" }}>
+              <span>Red bars indicate monthly booking frequency</span>
+              <span>Numbers come from live database records</span>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {/* Recent Bookings Section */}
       <section className="admin-panel">
         <div className="admin-panel__heading">
-          <div><p className="admin-eyebrow">PUBLIC FLEET</p><h3>Vehicles on the website</h3></div>
-          <Link href="/fleet">View website <ArrowUpRight size={14} /></Link>
-        </div>
-        {vehiclesError ? (
-          <EmptyState title="Fleet data unavailable" detail="The shared fleet catalogue could not be loaded." />
-        ) : vehiclesLoading ? (
-          <p className="admin-muted" role="status">Loading the current public fleet…</p>
-        ) : publicVehicles.length ? (
-          <div className="admin-public-preview-list">
-            {publicVehicles.slice(0, 4).map((vehicle) => (
-              <article className="admin-public-preview-row" key={vehicle.id}>
-                <VehicleImage vehicle={vehicle} />
-                <div className="admin-public-preview-row__content">
-                  <strong>{vehicle.name}</strong>
-                  <span>{categoryLabels[vehicle.category]} · {formatINR(vehicle.pricePerDay)} / day</span>
-                </div>
-                <StatusBadge status={vehicle.available ? "available" : "unavailable"} />
-                <Link aria-label={`Edit ${vehicle.name}`} href={`/admin/fleet/${encodeURIComponent(vehicle.id)}/edit`}>
-                  <ArrowUpRight aria-hidden="true" size={16} />
-                </Link>
-              </article>
-            ))}
+          <div>
+            <p className="admin-eyebrow">BOOKING REQUESTS</p>
+            <h3>Recent Bookings</h3>
           </div>
-        ) : <EmptyState title="No public vehicles" detail="Vehicles marked as visible in the fleet editor will appear here." />}
+          <Link href="/admin/bookings">
+            View all bookings <ArrowUpRight size={14} />
+          </Link>
+        </div>
+        {loading ? (
+          <p className="admin-muted">Loading bookings from MongoDB…</p>
+        ) : data?.recentBookings && data.recentBookings.length > 0 ? (
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Booking ID</th>
+                  <th>Customer</th>
+                  <th>Vehicle</th>
+                  <th>Pickup</th>
+                  <th>Amount</th>
+                  <th>Payment</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.recentBookings.map((b) => (
+                  <tr key={b._id}>
+                    <td>
+                      <strong>{b.bookingReference}</strong>
+                    </td>
+                    <td>
+                      <strong>{b.customerName}</strong>
+                      {b.customerPhone ? <small className="admin-table__sub">{b.customerPhone}</small> : null}
+                    </td>
+                    <td>{b.vehicleName}</td>
+                    <td>{displayDate(b.pickupDateTime)}</td>
+                    <td>
+                      <strong>{formatINR(b.totalAmount)}</strong>
+                    </td>
+                    <td>
+                      <span className={`admin-pill admin-pill--${b.paymentStatus === "paid" ? "verified" : b.paymentStatus === "partial" ? "pending" : "unpaid"}`}>
+                        {b.paymentStatus}
+                      </span>
+                    </td>
+                    <td>
+                      <StatusBadge status={b.status} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState detail="When visitors request a car, reservations will show here." title="No bookings yet" />
+        )}
       </section>
 
-      <section className="admin-panel admin-availability">
+      {/* Recent Customer Registrations */}
+      <section className="admin-panel">
         <div className="admin-panel__heading">
-          <div><p className="admin-eyebrow">PUBLIC FLEET</p><h3>Availability at a glance</h3></div>
-          <Link href="/admin/fleet">Manage fleet <ArrowUpRight size={14} /></Link>
-        </div>
-        <div className="admin-availability__summary">
-          <strong>{vehiclesError ? "—" : vehiclesLoading ? "…" : availableVehicles.length}<span> / {vehiclesError ? "—" : vehiclesLoading ? "…" : publicVehicles.length}</span></strong>
-          <span>published vehicles available to request</span>
-        </div>
-        {!vehiclesError ? (
-          <div
-            aria-label={vehiclesLoading
-              ? "Loading public fleet availability"
-              : `${availableVehicles.length} of ${publicVehicles.length} public vehicles available`}
-            className="admin-availability__track"
-          >
-            <span
-              style={{
-                width: !vehiclesLoading && publicVehicles.length
-                  ? `${(availableVehicles.length / publicVehicles.length) * 100}%`
-                  : "0%",
-              }}
-            />
+          <div>
+            <p className="admin-eyebrow">CLIENTELE</p>
+            <h3>Recent Customer Registrations</h3>
           </div>
-        ) : null}
-        <p className="admin-muted">This matches the website&apos;s current availability setting; it does not reserve vehicles for specific dates.</p>
+          <Link href="/admin/customers">
+            View all customers <ArrowUpRight size={14} />
+          </Link>
+        </div>
+        {loading ? (
+          <p className="admin-muted">Loading customer records…</p>
+        ) : data?.recentCustomers && data.recentCustomers.length > 0 ? (
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Email</th>
+                  <th>Phone</th>
+                  <th>Status</th>
+                  <th>Registered</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.recentCustomers.map((cust) => (
+                  <tr key={cust._id}>
+                    <td>
+                      <strong>{cust.name}</strong>
+                    </td>
+                    <td>{cust.email}</td>
+                    <td>{cust.phone || "—"}</td>
+                    <td>
+                      <StatusBadge status={cust.status} />
+                    </td>
+                    <td>{displayDate(cust.createdAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState detail="Customer profiles are created upon booking or enquiry." title="No customers registered yet" />
+        )}
       </section>
     </>
   );
 }
 
-function StatusBadge({ status }: { status: string }) {
-  return <span className={`admin-status admin-status--${status}`}>{status.replace("-", " ")}</span>;
-}
-
-function EmptyState({ title, detail }: { title: string; detail: string }) {
-  return <div className="admin-empty-state"><span><Search size={19} /></span><strong>{title}</strong><p>{detail}</p></div>;
-}
-
+// =============================================================================
+// SECTION 2: FLEET MANAGEMENT
+// =============================================================================
 function FleetManagement({
   vehicles,
   error,
@@ -524,62 +719,143 @@ function FleetManagement({
   const [category, setCategory] = useState("all");
   const [availability, setAvailability] = useState("all");
   const [visibility, setVisibility] = useState("all");
+
   const filtered = vehicles.filter((vehicle) => {
-    const matchesSearch = `${vehicle.brand} ${vehicle.name} ${vehicle.slug}`
+    const matchesSearch = `${vehicle.brand} ${vehicle.name} ${vehicle.slug} ${(vehicle as { registrationNumber?: string }).registrationNumber ?? ""}`
       .toLowerCase()
       .includes(search.toLowerCase());
     return (
       matchesSearch &&
       (category === "all" || vehicle.category === category) &&
-      (availability === "all" ||
-        String(vehicle.available) === availability) &&
-      (visibility === "all" ||
-        String(vehicle.showInFleet !== false) === visibility)
+      (availability === "all" || String(vehicle.available) === availability) &&
+      (visibility === "all" || String(vehicle.showInFleet !== false) === visibility)
     );
   });
 
   return (
     <>
       <PageIntro
-        description="Edit vehicle details and availability shared across the public fleet."
+        action={
+          <Link className="admin-button admin-button--primary" href="/admin/fleet/new">
+            <Plus size={16} /> Add vehicle
+          </Link>
+        }
+        description="Add, edit, upload photos, and manage availability of your fleet stored in MongoDB."
         eyebrow="FLEET"
-        title="Your vehicles"
-        action={<Link className="admin-button admin-button--primary" href="/admin/fleet/new"><Plus size={16} /> Add vehicle</Link>}
+        title="Vehicle Management"
       />
       {error ? <ErrorNotice>{error}</ErrorNotice> : null}
       <section className="admin-panel admin-fleet-panel">
         <div className="admin-filters">
-          <label className="admin-search"><Search aria-hidden="true" size={16} /><span className="visually-hidden">Search fleet</span><input onChange={(event) => setSearch(event.target.value)} placeholder="Search vehicles..." value={search} /></label>
-          <label className="admin-select-label"><span className="visually-hidden">Filter by category</span><select onChange={(event) => setCategory(event.target.value)} value={category}><option value="all">All categories</option>{Object.entries(categoryLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-          <label className="admin-select-label"><span className="visually-hidden">Filter by availability</span><select onChange={(event) => setAvailability(event.target.value)} value={availability}><option value="all">All availability</option><option value="true">Available</option><option value="false">Unavailable</option></select></label>
-          <label className="admin-select-label"><span className="visually-hidden">Filter by website visibility</span><select onChange={(event) => setVisibility(event.target.value)} value={visibility}><option value="all">All website visibility</option><option value="true">Shown on website</option><option value="false">Hidden from website</option></select></label>
+          <label className="admin-search">
+            <Search aria-hidden="true" size={16} />
+            <span className="visually-hidden">Search fleet</span>
+            <input
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search brand, name, or registration..."
+              value={search}
+            />
+          </label>
+          <label className="admin-select-label">
+            <span className="visually-hidden">Filter by category</span>
+            <select onChange={(event) => setCategory(event.target.value)} value={category}>
+              <option value="all">All categories</option>
+              {Object.entries(categoryLabels).map(([val, label]) => (
+                <option key={val} value={val}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="admin-select-label">
+            <span className="visually-hidden">Filter by availability</span>
+            <select onChange={(event) => setAvailability(event.target.value)} value={availability}>
+              <option value="all">All availability</option>
+              <option value="true">Available</option>
+              <option value="false">Unavailable</option>
+            </select>
+          </label>
+          <label className="admin-select-label">
+            <span className="visually-hidden">Filter by website visibility</span>
+            <select onChange={(event) => setVisibility(event.target.value)} value={visibility}>
+              <option value="all">All website visibility</option>
+              <option value="true">Shown on website</option>
+              <option value="false">Hidden from website</option>
+            </select>
+          </label>
         </div>
+
         {loading ? (
-          <p className="admin-muted" role="status">Loading the shared fleet catalogue…</p>
-        ) : error ? (
-          <EmptyState title="Fleet data unavailable" detail="The shared fleet catalogue could not be loaded." />
+          <p className="admin-muted" role="status">Loading fleet catalogue from MongoDB…</p>
         ) : filtered.length ? (
           <>
             <div className="admin-table-wrap">
               <table className="admin-table">
-                <thead><tr><th>Vehicle</th><th>Category</th><th>Price / day</th><th>Availability</th><th>Website</th><th><span className="visually-hidden">Actions</span></th></tr></thead>
-                <tbody>{filtered.map((vehicle) => (
-                  <tr key={vehicle.id}>
-                    <td><div className="admin-vehicle-cell"><VehicleImage vehicle={vehicle} /><span><strong>{vehicle.name}</strong><small>{vehicle.slug}</small></span></div></td>
-                    <td>{categoryLabels[vehicle.category]}</td>
-                    <td>{formatINR(vehicle.pricePerDay)}</td>
-                    <td><StatusBadge status={vehicle.available ? "available" : "unavailable"} /></td>
-                    <td><StatusBadge status={vehicle.showInFleet === false ? "unpublished" : "published"} /></td>
-                    <td><div className="admin-row-actions"><Link aria-label={`Edit ${vehicle.name}`} className="admin-button admin-button--quiet" href={`/admin/fleet/${encodeURIComponent(vehicle.id)}/edit`}>Edit</Link><button aria-label={`Delete ${vehicle.name}`} className="admin-icon-button admin-delete-button" onClick={() => onDelete(vehicle)} type="button"><Trash2 size={16} /></button></div></td>
+                <thead>
+                  <tr>
+                    <th>Vehicle</th>
+                    <th>Category</th>
+                    <th>Price / day</th>
+                    <th>Registration</th>
+                    <th>Availability</th>
+                    <th>Website</th>
+                    <th>
+                      <span className="visually-hidden">Actions</span>
+                    </th>
                   </tr>
-                ))}</tbody>
+                </thead>
+                <tbody>
+                  {filtered.map((vehicle) => (
+                    <tr key={vehicle.id}>
+                      <td>
+                        <div className="admin-vehicle-cell">
+                          <VehicleImage vehicle={vehicle} />
+                          <span>
+                            <strong>{vehicle.name}</strong>
+                            <small>{vehicle.slug}</small>
+                          </span>
+                        </div>
+                      </td>
+                      <td>{categoryLabels[vehicle.category]}</td>
+                      <td>{formatINR(vehicle.pricePerDay)}</td>
+                      <td>
+                        <code>{(vehicle as { registrationNumber?: string }).registrationNumber || "TN-59-TEMP"}</code>
+                      </td>
+                      <td>
+                        <StatusBadge status={vehicle.available ? "available" : "unavailable"} />
+                      </td>
+                      <td>
+                        <StatusBadge status={vehicle.showInFleet === false ? "unpublished" : "published"} />
+                      </td>
+                      <td>
+                        <div className="admin-row-actions">
+                          <Link
+                            aria-label={`Edit ${vehicle.name}`}
+                            className="admin-button admin-button--quiet"
+                            href={`/admin/fleet/${encodeURIComponent(vehicle.id)}/edit`}
+                          >
+                            Edit
+                          </Link>
+                          <button
+                            aria-label={`Delete ${vehicle.name}`}
+                            className="admin-icon-button admin-delete-button"
+                            onClick={() => onDelete(vehicle)}
+                            type="button"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
               </table>
             </div>
-            <div className="admin-mobile-cards">{filtered.map((vehicle) => <article className="admin-mobile-vehicle" key={vehicle.id}><VehicleImage vehicle={vehicle} /><div><strong>{vehicle.name}</strong><span>{categoryLabels[vehicle.category]} · {formatINR(vehicle.pricePerDay)}/day</span><div className="admin-mobile-vehicle__statuses"><StatusBadge status={vehicle.available ? "available" : "unavailable"} /><StatusBadge status={vehicle.showInFleet === false ? "unpublished" : "published"} /></div></div><div className="admin-row-actions"><Link className="admin-button admin-button--quiet" href={`/admin/fleet/${encodeURIComponent(vehicle.id)}/edit`}>Edit</Link><button aria-label={`Delete ${vehicle.name}`} className="admin-icon-button admin-delete-button" onClick={() => onDelete(vehicle)} type="button"><Trash2 size={16} /></button></div></article>)}</div>
           </>
-        ) : <EmptyState title="No vehicles match" detail="Try changing your search or filters." />}
+        ) : (
+          <EmptyState detail="Try changing your search or filters." title="No vehicles match" />
+        )}
       </section>
-      <DataNotice>Website visibility controls whether the vehicle appears in public fleet listings. Availability controls whether it can be requested; these are separate settings. Deleting a vehicle archives it from the public fleet and booking selector.</DataNotice>
     </>
   );
 }
@@ -602,15 +878,12 @@ function VehicleForm({
   const existing = vehicles.find((vehicle) => vehicle.id === id);
   const initialForm = existing ? vehicleToForm(existing) : emptyVehicle;
   const [form, setForm] = useState<VehicleFormValue>(initialForm);
-  const [savedForm, setSavedForm] = useState<VehicleFormValue>(initialForm);
   const [formError, setFormError] = useState("");
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState("");
   const [manualSlug, setManualSlug] = useState(!isNew);
-  const isDirty =
-    JSON.stringify(form) !== JSON.stringify(savedForm) || imageFile !== null;
 
   function change<K extends keyof VehicleFormValue>(key: K, value: VehicleFormValue[K]) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -618,752 +891,2116 @@ function VehicleForm({
     setSaved(false);
   }
 
-  useEffect(() => {
-    if (!imagePreview) return;
-    return () => URL.revokeObjectURL(imagePreview);
-  }, [imagePreview]);
-
-  useEffect(() => {
-    if (!isDirty) return;
-    const beforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    const guardNavigation = (event: MouseEvent) => {
-      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
-        return;
-      }
-      const target = event.target;
-      if (!(target instanceof Element)) return;
-      const link = target.closest("a[href]");
-      if (!(link instanceof HTMLAnchorElement) || link.origin !== window.location.origin) return;
-      if (link.href === window.location.href) return;
-      if (!window.confirm("You have unsaved vehicle changes. Leave this page?")) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
-    };
-    window.addEventListener("beforeunload", beforeUnload);
-    document.addEventListener("click", guardNavigation, true);
-    return () => {
-      window.removeEventListener("beforeunload", beforeUnload);
-      document.removeEventListener("click", guardNavigation, true);
-    };
-  }, [isDirty]);
-
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving) return;
     setFormError("");
     setSaved(false);
-    if (collectionError) {
-      setFormError(collectionError);
-      return;
-    }
+
     const slug = slugify(form.slug || form.name);
     const price = Number(form.pricePerDay);
     const seats = Number(form.seats);
     const horsepower = form.horsepower.trim() ? Number(form.horsepower) : undefined;
     const acceleration = form.acceleration.trim() ? Number(form.acceleration) : undefined;
+
     if (!form.brand.trim() || !form.model.trim() || !form.name.trim() || !slug || !form.fuelType.trim() || !form.description.trim()) {
-      setFormError("Complete all required vehicle details, including fuel type and a valid slug.");
-      return;
-    }
-    if (
-      !Number.isSafeInteger(price) ||
-      price < 1 ||
-      !Number.isSafeInteger(seats) ||
-      seats < 1 ||
-      (horsepower !== undefined &&
-        (!Number.isSafeInteger(horsepower) || horsepower < 1)) ||
-      (acceleration !== undefined &&
-        (!Number.isFinite(acceleration) || acceleration <= 0))
-    ) {
-      setFormError("Daily price and seats must be whole positive numbers. Performance values must be positive.");
-      return;
-    }
-    if (vehicles.some((vehicle) => vehicle.slug === slug && vehicle.id !== id)) {
-      setFormError("That slug is already used by another vehicle. Choose a unique slug.");
+      setFormError("Complete all required vehicle details, including brand, model, display name, fuel type, and description.");
       return;
     }
 
-    const saveVehicle = async () => {
-      setSaving(true);
-      try {
-        let image = form.image.trim();
-        if (imageFile) {
-          const upload = new FormData();
-          upload.append("file", imageFile);
-          const uploadResponse = await fetch("/api/admin/fleet/upload", {
-            method: "POST",
-            body: upload,
-          });
-          const uploadResult = await uploadResponse.json().catch(() => null);
-          if (!uploadResponse.ok || typeof uploadResult?.image !== "string") {
-            throw new Error(uploadResult?.error ?? "Unable to upload this image.");
-          }
+    setSaving(true);
+    try {
+      let image = form.image.trim();
+      if (imageFile) {
+        const upload = new FormData();
+        upload.append("file", imageFile);
+        const uploadResponse = await fetch("/api/admin/fleet/upload", {
+          method: "POST",
+          body: upload,
+        });
+        const uploadResult = await uploadResponse.json().catch(() => null);
+        if (uploadResponse.ok && typeof uploadResult?.image === "string") {
           image = uploadResult.image;
         }
-
-        const vehicle = {
-          ...existing,
-          slug,
-          name: form.name.trim(),
-          brand: form.brand.trim(),
-          model: form.model.trim(),
-          category: form.category,
-          type: categoryLabels[form.category],
-          pricePerDay: price,
-          seats,
-          ...(existing?.rating !== undefined ? { rating: existing.rating } : {}),
-          ...(horsepower !== undefined ? { horsepower } : {}),
-          ...(acceleration !== undefined ? { acceleration } : {}),
-          transmission: form.transmission.trim(),
-          fuelType: form.fuelType.trim(),
-          image,
-          heroImage: image,
-          imagePlaceholder: image,
-          description: form.description.trim(),
-          available: form.available,
-          featured: form.featured,
-          showInFleet: form.showInFleet,
-        };
-        const response = await fetch(
-          isNew ? "/api/fleet" : `/api/fleet/${encodeURIComponent(id)}`,
-          {
-            method: isNew ? "POST" : "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(vehicle),
-          },
-        );
-        const result = await response.json().catch(() => null);
-        if (!response.ok) {
-          throw new Error(result?.error ?? "Unable to save vehicle details.");
-        }
-        const persisted = result?.vehicle as Vehicle | undefined;
-        if (!persisted || typeof persisted.id !== "string") {
-          throw new Error("Fleet service returned an invalid saved vehicle.");
-        }
-
-        const persistedForm = vehicleToForm(persisted);
-        setForm(persistedForm);
-        setSavedForm(persistedForm);
-        setImageFile(null);
-        setImagePreview("");
-        setManualSlug(true);
-        setSaved(true);
-        notifyFleetChange();
-        if (isNew) {
-          router.replace(`/admin/fleet/${encodeURIComponent(persisted.id)}/edit`);
-        }
-      } catch (cause) {
-        setFormError(
-          cause instanceof Error ? cause.message : "Unable to save vehicle details.",
-        );
-      } finally {
-        setSaving(false);
       }
-    };
 
-    void saveVehicle();
+      const payload = {
+        ...existing,
+        slug,
+        name: form.name.trim(),
+        brand: form.brand.trim(),
+        model: form.model.trim(),
+        category: form.category,
+        type: categoryLabels[form.category],
+        pricePerDay: price,
+        seats,
+        ...(horsepower !== undefined ? { horsepower } : {}),
+        ...(acceleration !== undefined ? { acceleration } : {}),
+        transmission: form.transmission.trim(),
+        fuelType: form.fuelType.trim(),
+        registrationNumber: form.registrationNumber.trim(),
+        image,
+        heroImage: image,
+        imagePlaceholder: image,
+        description: form.description.trim(),
+        available: form.available,
+        featured: form.featured,
+        showInFleet: form.showInFleet,
+      };
+
+      const res = await fetch(isNew ? "/api/fleet" : `/api/fleet/${encodeURIComponent(id)}`, {
+        method: isNew ? "POST" : "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const result = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(result?.error ?? "Unable to save vehicle details.");
+      }
+
+      setSaved(true);
+      notifyFleetChange();
+      if (isNew && result?.vehicle?.id) {
+        router.replace(`/admin/fleet/${encodeURIComponent(result.vehicle.id)}/edit`);
+      }
+    } catch (cause) {
+      setFormError(cause instanceof Error ? cause.message : "Unable to save vehicle.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   if (vehiclesLoading) {
     return (
       <section aria-busy="true" className="admin-panel">
         <p className="admin-eyebrow">FLEET / EDIT</p>
-        <p>Loading saved vehicle details…</p>
+        <p>Loading vehicle details…</p>
       </section>
     );
   }
 
-  if (!isNew && !existing && !collectionError) {
-    return <div className="admin-panel"><EmptyState title="Vehicle not found" detail="This vehicle may have been deleted or is not in the saved fleet." /><Link className="admin-button admin-button--secondary" href="/admin/fleet">Back to fleet</Link></div>;
-  }
-
-  const preview: Vehicle = {
-    ...seedVehicles[0],
-    id: existing?.id ?? "preview",
-    brand: form.brand || "Brand",
-    model: form.model || "Model",
-    name: form.name || "Vehicle preview",
-    slug: slugify(form.slug || form.name),
-    category: form.category,
-    type: categoryLabels[form.category],
-    pricePerDay: Number(form.pricePerDay) || 0,
-    seats: Number(form.seats) || 0,
-    ...(form.horsepower.trim()
-      ? { horsepower: Number(form.horsepower) }
-      : {}),
-    ...(form.acceleration.trim()
-      ? { acceleration: Number(form.acceleration) }
-      : {}),
-    transmission: form.transmission,
-    fuelType: form.fuelType,
-    description: form.description,
-    image: imagePreview || form.image,
-    imagePlaceholder: imagePreview || form.image,
-    available: form.available,
-    featured: form.featured,
-    showInFleet: form.showInFleet,
-  };
-
-  function selectImage(file: File | undefined, input: HTMLInputElement) {
-    setFormError("");
-    setSaved(false);
-    if (!file) return;
-    if (
-      !["image/jpeg", "image/png", "image/webp"].includes(file.type.toLowerCase()) &&
-      !/\.(jpe?g|png|webp)$/i.test(file.name)
-    ) {
-      setFormError("Choose a JPG, JPEG, PNG, or WebP image.");
-      input.value = "";
-      return;
-    }
-    if (file.size < 1 || file.size > 5 * 1024 * 1024) {
-      setFormError("Choose an image smaller than 5 MB.");
-      input.value = "";
-      return;
-    }
-    setImagePreview(URL.createObjectURL(file));
-    setImageFile(file);
-  }
-
   return (
     <>
-      <PageIntro description="Vehicle information is saved to the shared fleet catalogue." eyebrow={isNew ? "NEW VEHICLE" : "FLEET / EDIT"} title={isNew ? "Add a vehicle" : `Edit ${existing?.name ?? "vehicle"}`} />
+      <PageIntro
+        description="Manage vehicle specifications, photos, and availability stored in MongoDB."
+        eyebrow={isNew ? "NEW VEHICLE" : "FLEET / EDIT"}
+        title={isNew ? "Add a vehicle" : `Edit ${existing?.name ?? "vehicle"}`}
+      />
       {collectionError ? <ErrorNotice>{collectionError}</ErrorNotice> : null}
       <form className="admin-form-layout" onSubmit={submit}>
         <div className="admin-form-main">
           <section className="admin-panel admin-form-section">
-            <div className="admin-form-section__title"><h3>Vehicle details</h3><p>Required details appear on the public fleet listing.</p></div>
+            <div className="admin-form-section__title">
+              <h3>Vehicle details</h3>
+              <p>Required details appear on the public website fleet listings.</p>
+            </div>
             <div className="admin-form-grid">
-              <Field label="Brand" required><input onChange={(event) => change("brand", event.target.value)} required value={form.brand} /></Field>
-              <Field label="Model" required><input onChange={(event) => change("model", event.target.value)} required value={form.model} /></Field>
-              <Field label="Display name" required><input onChange={(event) => { change("name", event.target.value); if (!manualSlug) change("slug", slugify(event.target.value)); }} required value={form.name} /></Field>
-              <Field label="Slug" required><input onChange={(event) => { setManualSlug(true); change("slug", event.target.value); }} onBlur={() => change("slug", slugify(form.slug || form.name))} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" required value={form.slug} /><small>Auto-follows the display name until edited manually.</small></Field>
-              <Field label="Category" required><select onChange={(event) => change("category", event.target.value as VehicleCategory)} value={form.category}>{Object.entries(categoryLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
-              <Field label="Daily rental price (INR)" required><input min="1" onChange={(event) => change("pricePerDay", event.target.value)} required step="1" type="number" value={form.pricePerDay} /></Field>
-              <Field label="Seating capacity" required><input max="20" min="1" onChange={(event) => change("seats", event.target.value)} required step="1" type="number" value={form.seats} /></Field>
-              <Field label="Horsepower (optional)"><input max="10000" min="1" onChange={(event) => change("horsepower", event.target.value)} step="1" type="number" value={form.horsepower} /></Field>
-              <Field label="0–100 km/h (seconds)"><input max="120" min="0.1" onChange={(event) => change("acceleration", event.target.value)} step="0.1" type="number" value={form.acceleration} /></Field>
-              <Field label="Transmission"><select onChange={(event) => change("transmission", event.target.value)} value={form.transmission}><option value="">Select transmission</option>{[...new Set(["Manual", "Automatic", "CVT", "Dual-clutch", "Single-speed", form.transmission].filter(Boolean))].map((value) => <option key={value} value={value}>{value}</option>)}</select></Field>
-              <Field label="Fuel type" required><select onChange={(event) => change("fuelType", event.target.value)} required value={form.fuelType}>{[...new Set(["Petrol", "Diesel", "CNG", "Electric", "Hybrid", form.fuelType].filter(Boolean))].map((value) => <option key={value} value={value}>{value}</option>)}</select></Field>
-              <Field className="admin-form-grid__wide" label="Description" required><textarea maxLength={3000} onChange={(event) => change("description", event.target.value)} required rows={4} value={form.description} /></Field>
-              <Field className="admin-form-grid__wide" label="Image URL or local path"><input maxLength={2048} onChange={(event) => { setImageFile(null); setImagePreview(""); change("image", event.target.value); }} placeholder="https://… or /images/vehicles/example.jpg" value={form.image} /><small>Uploaded images use Cloudinary. Existing image remains unchanged until you replace or remove it.</small></Field>
-              <Field className="admin-form-grid__wide" label="Upload vehicle image">
-                <input accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" onChange={(event) => selectImage(event.target.files?.[0], event.currentTarget)} type="file" />
-                <small>JPG, JPEG, PNG, or WebP. Maximum file size: 5 MB.</small>
-                {form.image || imageFile ? <button className="admin-button admin-button--quiet admin-image-remove" onClick={() => { setImageFile(null); setImagePreview(""); change("image", ""); }} type="button">Remove image</button> : null}
+              <Field label="Brand" required>
+                <input onChange={(e) => change("brand", e.target.value)} required value={form.brand} />
+              </Field>
+              <Field label="Model" required>
+                <input onChange={(e) => change("model", e.target.value)} required value={form.model} />
+              </Field>
+              <Field label="Display name" required>
+                <input
+                  onChange={(e) => {
+                    change("name", e.target.value);
+                    if (!manualSlug) change("slug", slugify(e.target.value));
+                  }}
+                  required
+                  value={form.name}
+                />
+              </Field>
+              <Field label="Slug" required>
+                <input
+                  onBlur={() => change("slug", slugify(form.slug || form.name))}
+                  onChange={(e) => {
+                    setManualSlug(true);
+                    change("slug", e.target.value);
+                  }}
+                  required
+                  value={form.slug}
+                />
+              </Field>
+              <Field label="Category" required>
+                <select onChange={(e) => change("category", e.target.value as VehicleCategory)} value={form.category}>
+                  {Object.entries(categoryLabels).map(([val, label]) => (
+                    <option key={val} value={val}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Daily rental price (INR)" required>
+                <input
+                  min="1"
+                  onChange={(e) => change("pricePerDay", e.target.value)}
+                  required
+                  type="number"
+                  value={form.pricePerDay}
+                />
+              </Field>
+              <Field label="Seating capacity" required>
+                <input
+                  max="20"
+                  min="1"
+                  onChange={(e) => change("seats", e.target.value)}
+                  required
+                  type="number"
+                  value={form.seats}
+                />
+              </Field>
+              <Field label="Registration Number">
+                <input
+                  onChange={(e) => change("registrationNumber", e.target.value)}
+                  placeholder="e.g. TN-59-AX-1234"
+                  value={form.registrationNumber}
+                />
+              </Field>
+              <Field label="Fuel type" required>
+                <select onChange={(e) => change("fuelType", e.target.value)} required value={form.fuelType}>
+                  {["Petrol", "Diesel", "CNG", "Electric", "Hybrid"].map((val) => (
+                    <option key={val} value={val}>
+                      {val}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Transmission">
+                <select onChange={(e) => change("transmission", e.target.value)} value={form.transmission}>
+                  <option value="">Select transmission</option>
+                  {["Manual", "Automatic", "CVT", "Dual-clutch"].map((val) => (
+                    <option key={val} value={val}>
+                      {val}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field className="admin-form-grid__wide" label="Description" required>
+                <textarea
+                  onChange={(e) => change("description", e.target.value)}
+                  required
+                  rows={4}
+                  value={form.description}
+                />
+              </Field>
+              <Field className="admin-form-grid__wide" label="Image URL or Asset Path">
+                <input
+                  onChange={(e) => change("image", e.target.value)}
+                  placeholder="e.g. /images/vehicles/kia-carens-clavis.jpg"
+                  value={form.image}
+                />
               </Field>
             </div>
           </section>
+
           <section className="admin-panel admin-form-section">
-            <div className="admin-form-section__title"><h3>Visibility and status</h3><p>Availability is a manual setting, not date-aware inventory.</p></div>
-            <label className="admin-toggle-row"><span><strong>Available</strong><small>Allow this vehicle to be requested on the public site.</small></span><input checked={form.available} onChange={(event) => change("available", event.target.checked)} type="checkbox" /></label>
-            <label className="admin-toggle-row"><span><strong>Show on public website</strong><small>Include this vehicle in public fleet listings and booking selection.</small></span><input checked={form.showInFleet} onChange={(event) => change("showInFleet", event.target.checked)} type="checkbox" /></label>
-            <label className="admin-toggle-row"><span><strong>Featured</strong><small>Mark this vehicle as featured in admin records.</small></span><input checked={form.featured} onChange={(event) => change("featured", event.target.checked)} type="checkbox" /></label>
+            <div className="admin-form-section__title">
+              <h3>Visibility and status</h3>
+              <p>Configure how this car is displayed and rented.</p>
+            </div>
+            <label className="admin-toggle-row">
+              <span>
+                <strong>Available for Booking</strong>
+                <small>Allow customers to book this vehicle on the public site.</small>
+              </span>
+              <input checked={form.available} onChange={(e) => change("available", e.target.checked)} type="checkbox" />
+            </label>
+            <label className="admin-toggle-row">
+              <span>
+                <strong>Show on Public Website</strong>
+                <small>Include this vehicle in public fleet catalog listings.</small>
+              </span>
+              <input checked={form.showInFleet} onChange={(e) => change("showInFleet", e.target.checked)} type="checkbox" />
+            </label>
+            <label className="admin-toggle-row">
+              <span>
+                <strong>Featured Vehicle</strong>
+                <small>Highlight in home showcase and priority car spots.</small>
+              </span>
+              <input checked={form.featured} onChange={(e) => change("featured", e.target.checked)} type="checkbox" />
+            </label>
           </section>
+
           {formError ? <ErrorNotice>{formError}</ErrorNotice> : null}
-          {saved ? <p className="admin-success" role="status"><Check size={16} /> Vehicle saved to the shared fleet.</p> : null}
-          <div className="admin-form-actions"><Link className="admin-button admin-button--secondary" href="/admin/fleet">Cancel</Link><button className="admin-button admin-button--primary" disabled={saving || Boolean(collectionError)} type="submit">{saving ? "Saving…" : isNew ? "Add vehicle" : "Save changes"}</button></div>
+          {saved ? <p className="admin-success"><Check size={16} /> Vehicle saved successfully to MongoDB.</p> : null}
+
+          <div className="admin-form-actions">
+            <Link className="admin-button admin-button--secondary" href="/admin/fleet">
+              Cancel
+            </Link>
+            <button className="admin-button admin-button--primary" disabled={saving} type="submit">
+              {saving ? "Saving…" : isNew ? "Add vehicle" : "Save changes"}
+            </button>
+          </div>
         </div>
-        <aside className="admin-form-side">
-          <section className="admin-panel admin-preview-card">
-            <p className="admin-eyebrow">IMAGE PREVIEW</p>
-            <VehicleImage className="admin-preview-card__image" key={preview.image} vehicle={preview} />
-            <strong>{form.brand} {form.name || "Display name"}</strong>
-            <span>{form.category ? categoryLabels[form.category] : "Category"} · {formatINR(Number(form.pricePerDay) || 0)} / day</span>
-            <small>{imageFile ? "Image preview; it uploads when you save." : "Current saved image."}</small>
-          </section>
-        </aside>
       </form>
     </>
   );
 }
 
-function Field({
-  label,
-  required,
-  children,
-  className = "",
-}: {
-  label: string;
-  required?: boolean;
-  children: ReactNode;
-  className?: string;
-}) {
-  return <label className={`admin-field ${className}`}><span>{label}{required ? <em> *</em> : null}</span>{children}</label>;
+// =============================================================================
+// SECTION 3: BOOKINGS MANAGEMENT
+// =============================================================================
+interface BookingDoc {
+  _id: string;
+  bookingReference: string;
+  bookingId?: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone?: string;
+  vehicleId: string;
+  vehicleName: string;
+  pickupLocation: string;
+  returnLocation: string;
+  pickupDateTime: string;
+  returnDateTime: string;
+  rentalDurationDays: number;
+  rentalType: string;
+  roundTrip: boolean;
+  baseTariff: number;
+  totalAmount: number;
+  advanceAmount: number;
+  remainingAmount: number;
+  paymentStatus: string;
+  status: "pending" | "confirmed" | "cancelled" | "completed";
+  documents?: {
+    idProof?: string;
+    originalProof?: string;
+    professionalProof?: string;
+  };
+  createdAt: string;
 }
 
-function BookingsManagement({
-  bookings,
-  error,
-  vehiclesError,
-}: {
-  bookings: BookingRequest[];
-  error: string;
-  vehiclesError: string;
-}) {
+function BookingsManagement() {
+  const [bookings, setBookings] = useState<BookingDoc[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
-  const filtered = [...bookings]
-    .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
-    .filter((booking) =>
-      `${booking.customerName} ${booking.email} ${booking.vehicleName}`
-        .toLowerCase()
-        .includes(search.toLowerCase()),
-    );
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [selectedBooking, setSelectedBooking] = useState<BookingDoc | null>(null);
+  const [statusUpdating, setStatusUpdating] = useState(false);
+  const [statusError, setStatusError] = useState("");
 
-  function updateStatus(id: string, status: BookingStatus) {
+  const loadBookings = () => {
+    setLoading(true);
+    fetch("/api/admin/bookings", { cache: "no-store" })
+      .then(async (res) => {
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(payload?.error ?? "Unable to load bookings.");
+        setBookings(Array.isArray(payload?.bookings) ? payload.bookings : []);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : "Failed to load bookings.");
+        setLoading(false);
+      });
+  };
+
+  useEffect(() => {
+    loadBookings();
+  }, []);
+
+  const updateStatus = async (id: string, newStatus: string) => {
+    setStatusUpdating(true);
+    setStatusError("");
     try {
-      const booking = adminRepositories.bookings.get(id);
-      if (booking) adminRepositories.bookings.save({ ...booking, status });
-    } catch (cause) {
-      window.alert(cause instanceof Error ? cause.message : "Unable to update booking status.");
-    }
-  }
-
-  return (
-    <>
-      <PageIntro description="Review booking and payment records saved in MongoDB." eyebrow="REQUESTS" title="Booking requests" />
-      <DataNotice>Bookings are loaded from the protected booking API. Payment status is verified by the backend.</DataNotice>
-      {(error || vehiclesError) ? <ErrorNotice>{[error, vehiclesError].filter(Boolean).join(" ")}</ErrorNotice> : null}
-      <section className="admin-panel">
-        <div className="admin-filters"><label className="admin-search"><Search size={16} /><span className="visually-hidden">Search booking requests</span><input onChange={(event) => setSearch(event.target.value)} placeholder="Search name, email or vehicle..." value={search} /></label></div>
-        {filtered.length ? <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Booking</th><th>Customer / vehicle</th><th>Journey</th><th>Dates / driver</th><th>Payment</th><th>Submitted</th><th>Status</th></tr></thead><tbody>{filtered.map((booking) => <tr key={booking.id}><td><strong>{booking.id}</strong></td><td><strong>{booking.customerName}</strong><small className="admin-table__sub">{booking.email}{booking.phone ? ` · ${booking.phone}` : ""}</small><span className="admin-table__sub">{booking.vehicleName}</span></td><td>{booking.pickupLocation}<span className="admin-table__sub">to {booking.returnLocation}</span></td><td>{booking.pickupDate}<span className="admin-table__sub">to {booking.returnDate} · {booking.driverPreference === "self-drive" ? "Self drive" : "Chauffeur"}</span></td><td><strong>{booking.totalAmount ? formatINR(booking.totalAmount) : "—"}</strong><span className="admin-table__sub">Paid {formatINR(booking.advanceAmount ?? 500)} · {booking.paymentStatus ?? "pending"}</span></td><td>{displayDate(booking.submittedAt)}</td><td><label className="visually-hidden" htmlFor={`booking-status-${booking.id}`}>Status for {booking.customerName}</label><select className="admin-status-select" id={`booking-status-${booking.id}`} onChange={(event) => updateStatus(booking.id, event.target.value as BookingStatus)} value={booking.status}><option value="pending">Pending</option><option value="reviewed">Confirmed</option><option value="cancelled">Cancelled</option></select></td></tr>)}</tbody></table></div> : <EmptyState title="No booking requests yet" detail="No booking records are currently available from MongoDB." />}
-      </section>
-    </>
-  );
-}
-
-function CustomersManagement({
-  bookings,
-  enquiries,
-  bookingsError,
-  enquiriesError,
-}: {
-  bookings: BookingRequest[];
-  enquiries: ContactEnquiry[];
-  bookingsError: string;
-  enquiriesError: string;
-}) {
-  const customers = useMemo(() => {
-    const byEmail = new Map<string, { name: string; email: string; phone?: string; bookings: number; enquiries: number; latest: string }>();
-    for (const booking of bookings) {
-      const key = booking.email.trim().toLowerCase();
-      const current = byEmail.get(key) ?? { name: booking.customerName, email: booking.email, phone: booking.phone, bookings: 0, enquiries: 0, latest: booking.submittedAt };
-      current.bookings += 1;
-      if (booking.submittedAt > current.latest) current.latest = booking.submittedAt;
-      byEmail.set(key, current);
-    }
-    for (const enquiry of enquiries) {
-      const key = enquiry.email.trim().toLowerCase();
-      const current = byEmail.get(key) ?? { name: enquiry.name, email: enquiry.email, phone: enquiry.phone, bookings: 0, enquiries: 0, latest: enquiry.submittedAt };
-      current.enquiries += 1;
-      if (enquiry.submittedAt > current.latest) current.latest = enquiry.submittedAt;
-      if (!current.phone && enquiry.phone) current.phone = enquiry.phone;
-      byEmail.set(key, current);
-    }
-    return [...byEmail.values()].sort((a, b) => b.latest.localeCompare(a.latest));
-  }, [bookings, enquiries]);
-
-  return (
-    <>
-      <PageIntro description="Customer records are derived only from actual booking and contact form submissions saved in this browser." eyebrow="PEOPLE" title="Customers" />
-      {(bookingsError || enquiriesError) ? <ErrorNotice>{[bookingsError, enquiriesError].filter(Boolean).join(" ")}</ErrorNotice> : null}
-      <section className="admin-panel">
-        {customers.length ? <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Name</th><th>Contact</th><th>Requests</th><th>Latest activity</th></tr></thead><tbody>{customers.map((customer) => <tr key={customer.email.toLowerCase()}><td><strong>{customer.name}</strong></td><td>{customer.email}{customer.phone ? <span className="admin-table__sub">{customer.phone}</span> : null}</td><td>{customer.bookings} booking · {customer.enquiries} enquiry</td><td>{displayDate(customer.latest)}</td></tr>)}</tbody></table></div> : <EmptyState title="No customer records yet" detail="Customers will appear after a booking request or contact enquiry is submitted. No personal details are invented." />}
-      </section>
-    </>
-  );
-}
-
-function DealsManagement({ deals, error }: { deals: ManagedDeal[]; error: string }) {
-  const [editing, setEditing] = useState<ManagedDeal | "new" | null>(null);
-  const [notice, setNotice] = useState("");
-  const [formError, setFormError] = useState("");
-  const ordered = [...deals].sort((a, b) => a.title.localeCompare(b.title));
-
-  function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const formData = new FormData(event.currentTarget);
-    const title = String(formData.get("title") ?? "").trim();
-    const slug = slugify(String(formData.get("slug") ?? ""));
-    const discount = Number(formData.get("discount"));
-    const deal: ManagedDeal = {
-      id: editing === "new" ? createRecordId("deal") : editing?.id ?? "",
-      title,
-      slug,
-      discount,
-      description: String(formData.get("description") ?? "").trim(),
-      badge: "Get offer",
-      validity: String(formData.get("validity") ?? "").trim(),
-      terms: String(formData.get("terms") ?? "").trim(),
-      image: String(formData.get("image") ?? "").trim(),
-      active: formData.get("active") === "on",
-    };
-    if (!title || !slug || !deal.description || !deal.validity || !deal.terms || !deal.image || !Number.isFinite(discount) || discount < 1 || discount > 100) {
-      setFormError("Complete all fields and enter a discount between 1% and 100%.");
-      return;
-    }
-    if (deals.some((item) => item.slug === slug && item.id !== deal.id)) {
-      setFormError("That offer slug is already in use.");
-      return;
-    }
-    try {
-      adminRepositories.deals.save(deal);
-      setEditing(null);
-      setFormError("");
-      setNotice("Offer saved to this browser.");
-    } catch (cause) {
-      setFormError(cause instanceof Error ? cause.message : "Unable to save this offer.");
-    }
-  }
-
-  function toggleDeal(deal: ManagedDeal) {
-    try {
-      adminRepositories.deals.save({ ...deal, active: !deal.active });
-      setNotice(`${deal.title} ${deal.active ? "deactivated" : "activated"} locally.`);
-    } catch (cause) {
-      setFormError(cause instanceof Error ? cause.message : "Unable to update this offer.");
-    }
-  }
-
-  return (
-    <>
-      <PageIntro description="Manage offers shown in the public deals section. Seed offers reflect existing website content." eyebrow="OFFERS" title="Deals and discounts" action={<button className="admin-button admin-button--primary" onClick={() => setEditing("new")} type="button"><Plus size={16} /> Add offer</button>} />
-      {error ? <ErrorNotice>{error}</ErrorNotice> : null}
-      {notice ? <p className="admin-success" role="status"><Check size={16} /> {notice}</p> : null}
-      {formError ? <ErrorNotice>{formError}</ErrorNotice> : null}
-      {editing ? <DealEditor deal={editing === "new" ? undefined : editing} onCancel={() => { setEditing(null); setFormError(""); }} onSubmit={save} /> : null}
-      <section className="admin-panel">
-        {ordered.length ? <div className="admin-deal-list">{ordered.map((deal) => <article className="admin-deal-row" key={deal.id}><div className="admin-deal-row__discount">{deal.discount}<span>%</span></div><div className="admin-deal-row__content"><div className="admin-deal-row__title"><h3>{deal.title}</h3><StatusBadge status={deal.active ? "active" : "inactive"} />{seedDeals.some((seed) => seed.id === deal.id) ? <span className="admin-seed-tag">Website seed</span> : null}</div><p>{deal.description}</p><small>{deal.validity} · /deals#{deal.slug}</small></div><div className="admin-row-actions"><button className="admin-button admin-button--quiet" onClick={() => setEditing(deal)} type="button">Edit</button><button aria-label={`${deal.active ? "Deactivate" : "Activate"} ${deal.title}`} className="admin-button admin-button--quiet" onClick={() => toggleDeal(deal)} type="button">{deal.active ? "Deactivate" : "Activate"}</button></div></article>)}</div> : <EmptyState title="No deals yet" detail="Create an offer to show it in the public deals section." />}
-      </section>
-      <DataNotice>Public deal cards continue to use the website&apos;s existing visual design and copy layout. Offer changes are saved in this browser, not published to a server.</DataNotice>
-    </>
-  );
-}
-
-function DealEditor({ deal, onCancel, onSubmit }: { deal?: ManagedDeal; onCancel: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
-  return <form className="admin-panel admin-deal-editor" onSubmit={onSubmit}><div className="admin-panel__heading"><div><p className="admin-eyebrow">{deal ? "EDIT OFFER" : "NEW OFFER"}</p><h3>{deal ? deal.title : "Add offer"}</h3></div></div><div className="admin-form-grid"><Field label="Offer title" required><input defaultValue={deal?.title ?? ""} name="title" required /></Field><Field label="Slug" required><input defaultValue={deal?.slug ?? ""} name="slug" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" required /></Field><Field label="Discount percentage" required><input defaultValue={deal?.discount ?? ""} max="100" min="1" name="discount" required type="number" /></Field><Field label="Validity label" required><input defaultValue={deal?.validity ?? ""} name="validity" required /></Field><Field className="admin-form-grid__wide" label="Short description" required><textarea defaultValue={deal?.description ?? ""} name="description" required rows={2} /></Field><Field className="admin-form-grid__wide" label="Terms text" required><textarea defaultValue={deal?.terms ?? ""} name="terms" required rows={3} /></Field><Field className="admin-form-grid__wide" label="Vehicle image URL or local asset reference" required><input defaultValue={deal?.image ?? ""} name="image" required /></Field></div><label className="admin-toggle-row"><span><strong>Active offer</strong><small>Active offers are shown in the public deals section.</small></span><input defaultChecked={deal?.active ?? true} name="active" type="checkbox" /></label><div className="admin-form-actions"><button className="admin-button admin-button--secondary" onClick={onCancel} type="button">Cancel</button><button className="admin-button admin-button--primary" type="submit">Save offer</button></div></form>;
-}
-
-function EnquiriesManagement({ enquiries, error }: { enquiries: ContactEnquiry[]; error: string }) {
-  const [search, setSearch] = useState("");
-  const filtered = [...enquiries]
-    .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
-    .filter((item) => `${item.name} ${item.email} ${item.subject} ${item.message}`.toLowerCase().includes(search.toLowerCase()));
-
-  function changeStatus(item: ContactEnquiry, status: EnquiryStatus) {
-    try {
-      adminRepositories.enquiries.save({ ...item, status });
-    } catch (cause) {
-      window.alert(cause instanceof Error ? cause.message : "Unable to update enquiry status.");
-    }
-  }
-
-  return (
-    <>
-      <PageIntro description="Search public contact submissions and update their local tracking status." eyebrow="MESSAGES" title="Contact enquiries" />
-      {error ? <ErrorNotice>{error}</ErrorNotice> : null}
-      <section className="admin-panel"><div className="admin-filters"><label className="admin-search"><Search size={16} /><span className="visually-hidden">Search enquiries</span><input onChange={(event) => setSearch(event.target.value)} placeholder="Search name, email or message..." value={search} /></label></div>
-        {filtered.length ? <div className="admin-enquiry-list">{filtered.map((item) => <article className="admin-enquiry-card" key={item.id}><div className="admin-enquiry-card__header"><div><h3>{item.subject}</h3><p>{item.name} · <a href={`mailto:${item.email}`}>{item.email}</a>{item.phone ? ` · ${item.phone}` : ""}</p></div><label><span className="visually-hidden">Status for enquiry from {item.name}</span><select className="admin-status-select" onChange={(event) => changeStatus(item, event.target.value as EnquiryStatus)} value={item.status}><option value="new">New</option><option value="in-progress">In progress</option><option value="resolved">Resolved</option></select></label></div><p className="admin-enquiry-card__message">{item.message}</p><small>Received {displayDate(item.submittedAt)}</small></article>)}</div> : <EmptyState title="No contact enquiries yet" detail="Contact form submissions will appear here. No sample customer messages are included." />}
-      </section>
-    </>
-  );
-}
-
-function TestimonialsManagement() {
-  return (
-    <>
-      <PageIntro description="Review the testimonial content configured for the website." eyebrow="SOCIAL PROOF" title="Testimonials" />
-      <section className="admin-panel"><div className="admin-blank-state"><span><UsersRound size={20} /></span><h3>No testimonials are configured</h3><p>The current public site does not display testimonial entries. No sample reviews or customer quotes have been invented.</p></div></section>
-      <DataNotice>Managing or publishing testimonials is not connected to a public testimonial data source in this prototype.</DataNotice>
-    </>
-  );
-}
-
-const galleryAssets = [
-  { path: "/images/brand/epicdrive-logo.svg", label: "EPICDRIVE logo" },
-  { path: "/images/vehicles/kia-carens-clavis.jpg", label: "Kia Clavis" },
-  { path: "/images/vehicles/maruti-ertiga.jpg", label: "Maruti Suzuki Ertiga" },
-  { path: "/images/vehicles/maruti-brezza.jpg", label: "Maruti Suzuki Brezza" },
-  { path: "/images/vehicles/renault-kiger.webp", label: "Renault Kiger" },
-  { path: "/images/vehicles/maruti-dzire.jpg", label: "Maruti Suzuki Dzire" },
-  { path: "/images/vehicles/maruti-celerio.webp", label: "Maruti Suzuki Celerio" },
-];
-
-const GALLERY_STORAGE_KEY = "epicdrive-admin-gallery-v2";
-
-function isGalleryAsset(value: unknown): value is { path: string; label: string } {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "path" in value &&
-    typeof value.path === "string" &&
-    "label" in value &&
-    typeof value.label === "string"
-  );
-}
-
-function GalleryManagement() {
-  const serialized = useSyncExternalStore(
-    (onChange) => {
-      window.addEventListener("storage", onChange);
-      window.addEventListener("epicdrive-admin-gallery", onChange);
-      return () => {
-        window.removeEventListener("storage", onChange);
-        window.removeEventListener("epicdrive-admin-gallery", onChange);
-      };
-    },
-    () => {
-      try {
-        return window.localStorage.getItem(GALLERY_STORAGE_KEY) ?? "";
-      } catch (cause) {
-        return `__storage-error__:${cause instanceof Error ? cause.message : "Storage unavailable"}`;
+      const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: newStatus }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error ?? "Unable to update booking status.");
       }
-    },
-    () => "",
-  );
-  const [label, setLabel] = useState("");
-  const [path, setPath] = useState("");
-  const [message, setMessage] = useState("");
-  const parsed = parseGalleryAssets(serialized);
-  const items = parsed.assets ?? galleryAssets;
+      setBookings((prev) =>
+        prev.map((b) => (b.bookingReference === id || b._id === id ? { ...b, status: newStatus as BookingDoc["status"] } : b)),
+      );
+      if (selectedBooking && (selectedBooking.bookingReference === id || selectedBooking._id === id)) {
+        setSelectedBooking((prev) => (prev ? { ...prev, status: newStatus as BookingDoc["status"] } : null));
+      }
+    } catch (err: unknown) {
+      setStatusError(err instanceof Error ? err.message : "Failed to update booking status.");
+    } finally {
+      setStatusUpdating(false);
+    }
+  };
 
-  function saveAssets(next: typeof galleryAssets) {
-    try {
-      window.localStorage.setItem(GALLERY_STORAGE_KEY, JSON.stringify(next));
-      window.dispatchEvent(new Event("epicdrive-admin-gallery"));
-      setMessage("Gallery references saved in this browser. No files were uploaded.");
-    } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : "Unable to save gallery references.");
-    }
-  }
-
-  function addAsset(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const trimmedPath = path.trim();
-    if (!label.trim() || !trimmedPath || !/^(\/|https?:\/\/)/i.test(trimmedPath)) {
-      setMessage("Enter an asset label and a local public path or http(s) image URL.");
-      return;
-    }
-    if (items.some((item) => item.path === trimmedPath)) {
-      setMessage("That asset reference is already in the gallery.");
-      return;
-    }
-    saveAssets([...items, { label: label.trim(), path: trimmedPath }]);
-    setLabel("");
-    setPath("");
-  }
+  const filtered = bookings.filter((b) => {
+    const matchSearch = `${b.bookingReference} ${b.customerName} ${b.customerEmail} ${b.customerPhone ?? ""} ${b.vehicleName}`
+      .toLowerCase()
+      .includes(search.toLowerCase());
+    return matchSearch && (statusFilter === "all" || b.status === statusFilter);
+  });
 
   return (
     <>
-      <PageIntro description="View the asset references currently present in the website&apos;s local public image directory." eyebrow="MEDIA REFERENCES" title="Website gallery" />
-      <DataNotice>These are local website asset references only. This prototype does not upload, copy, or persist files to cloud or permanent media storage.</DataNotice>
-      {parsed.error ? <ErrorNotice>{parsed.error}</ErrorNotice> : null}
-      {message ? <p aria-live="polite" className="admin-settings-message">{message}</p> : null}
-      <form className="admin-panel admin-gallery-add" onSubmit={addAsset}>
-        <Field label="Asset label" required><input onChange={(event) => setLabel(event.target.value)} required value={label} /></Field>
-        <Field label="Local path or image URL" required><input onChange={(event) => setPath(event.target.value)} placeholder="/images/vehicles/example.jpg" required value={path} /></Field>
-        <button className="admin-button admin-button--primary" type="submit"><Plus size={15} /> Add reference</button>
-      </form>
-      <div className="admin-gallery-grid">{items.map((asset) => <GalleryAssetCard asset={asset} key={asset.path} onDelete={() => {
-        if (window.confirm(`Remove the ${asset.label} reference from this browser's gallery list? The file will not be deleted.`)) {
-          saveAssets(items.filter((item) => item.path !== asset.path));
-        }
-      }} onSave={(updated) => {
-        if (items.some((item) => item.path === updated.path && item.path !== asset.path)) {
-          setMessage("That asset reference is already in the gallery.");
-          return;
-        }
-        saveAssets(items.map((item) => item.path === asset.path ? updated : item));
-      }} />)}</div>
-    </>
-  );
-}
+      <PageIntro
+        description="Track all customer reservations, update trip statuses, verify payments, and prevent reservation conflicts."
+        eyebrow="RESERVATIONS"
+        title="Booking Management"
+      />
 
-function parseGalleryAssets(serialized: string): {
-  assets?: Array<{ path: string; label: string }>;
-  error?: string;
-} {
-  if (!serialized) return {};
-  if (serialized.startsWith("__storage-error__:")) {
-    return { error: serialized.slice("__storage-error__:".length) };
-  }
-  try {
-    const parsed: unknown = JSON.parse(serialized);
-    if (Array.isArray(parsed) && parsed.every(isGalleryAsset)) {
-      return { assets: parsed };
-    }
-    return { error: "Saved gallery references have an invalid format." };
-  } catch {
-    return { error: "Saved gallery references are not valid JSON." };
-  }
-}
+      {error ? <ErrorNotice>{error}</ErrorNotice> : null}
 
-function GalleryAssetCard({
-  asset,
-  onSave,
-  onDelete,
-}: {
-  asset: { path: string; label: string };
-  onSave: (asset: { path: string; label: string }) => void;
-  onDelete: () => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [label, setLabel] = useState(asset.label);
-  const [path, setPath] = useState(asset.path);
-  const [failed, setFailed] = useState(false);
+      <section className="admin-panel">
+        <div className="admin-filters">
+          <label className="admin-search">
+            <Search size={16} />
+            <span className="visually-hidden">Search bookings</span>
+            <input
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search reference, customer, vehicle..."
+              value={search}
+            />
+          </label>
+          <label className="admin-select-label">
+            <span className="visually-hidden">Filter by status</span>
+            <select onChange={(e) => setStatusFilter(e.target.value)} value={statusFilter}>
+              <option value="all">All statuses</option>
+              <option value="pending">Pending</option>
+              <option value="confirmed">Confirmed</option>
+              <option value="completed">Completed</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+          </label>
+        </div>
 
-  function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const trimmedPath = path.trim();
-    if (!label.trim() || !/^(\/|https?:\/\/)/i.test(trimmedPath)) return;
-    onSave({ label: label.trim(), path: trimmedPath });
-    setEditing(false);
-  }
-
-  return (
-    <article className="admin-panel admin-gallery-card">
-      <div className="admin-gallery-card__preview">
-        {failed ? <span aria-label="Image preview unavailable">Preview unavailable</span> : (
-          <Image alt={asset.label} height={170} onError={() => setFailed(true)} src={asset.path} unoptimized width={300} />
+        {loading ? (
+          <p className="admin-muted">Loading reservations from MongoDB…</p>
+        ) : filtered.length ? (
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Booking</th>
+                  <th>Customer</th>
+                  <th>Vehicle</th>
+                  <th>Dates &amp; Hub</th>
+                  <th>Payment</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((b) => (
+                  <tr key={b._id}>
+                    <td>
+                      <strong>{b.bookingReference}</strong>
+                      <small className="admin-table__sub">{displayDate(b.createdAt)}</small>
+                    </td>
+                    <td>
+                      <strong>{b.customerName}</strong>
+                      <span className="admin-table__sub">{b.customerEmail}</span>
+                      {b.customerPhone ? <small className="admin-table__sub">{b.customerPhone}</small> : null}
+                    </td>
+                    <td>
+                      <strong>{b.vehicleName}</strong>
+                      <small className="admin-table__sub">{b.rentalType === "chauffeur" ? "Chauffeur" : "Self-Drive"}</small>
+                    </td>
+                    <td>
+                      <span>{new Date(b.pickupDateTime).toLocaleDateString()}</span>
+                      <small className="admin-table__sub">to {new Date(b.returnDateTime).toLocaleDateString()}</small>
+                      <small className="admin-table__sub">{b.pickupLocation}</small>
+                    </td>
+                    <td>
+                      <strong>{formatINR(b.totalAmount)}</strong>
+                      <div style={{ marginTop: "0.2rem" }}>
+                        <span className={`admin-pill admin-pill--${b.paymentStatus === "paid" ? "verified" : b.paymentStatus === "partial" ? "pending" : "unpaid"}`}>
+                          {b.paymentStatus}
+                        </span>
+                      </div>
+                    </td>
+                    <td>
+                      <select
+                        className="admin-status-select"
+                        disabled={statusUpdating}
+                        onChange={(e) => updateStatus(b.bookingReference, e.target.value)}
+                        value={b.status}
+                      >
+                        <option value="pending">Pending</option>
+                        <option value="confirmed">Confirmed</option>
+                        <option value="completed">Completed</option>
+                        <option value="cancelled">Cancelled</option>
+                      </select>
+                    </td>
+                    <td>
+                      <button
+                        className="admin-button admin-button--quiet"
+                        onClick={() => setSelectedBooking(b)}
+                        type="button"
+                      >
+                        <Eye size={15} /> Details
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState detail="No customer reservations matched your filter criteria." title="No bookings found" />
         )}
-      </div>
-      <div>
-        <strong>{asset.label}</strong>
-        <code>{asset.path}</code>
-        <span>Asset reference only; no file upload</span>
-      </div>
-      {editing ? (
-        <form className="admin-gallery-edit" onSubmit={save}>
-          <label><span>Asset label</span><input onChange={(event) => setLabel(event.target.value)} required value={label} /></label>
-          <label><span>Local path or image URL</span><input onChange={(event) => setPath(event.target.value)} required value={path} /></label>
-          <div className="admin-row-actions"><button className="admin-button admin-button--quiet" onClick={() => setEditing(false)} type="button">Cancel</button><button className="admin-button admin-button--primary" type="submit">Save</button></div>
-        </form>
-      ) : (
-        <div className="admin-gallery-card__actions"><button className="admin-button admin-button--quiet" onClick={() => setEditing(true)} type="button">Edit reference</button><button className="admin-button admin-button--quiet" onClick={onDelete} type="button">Remove reference</button></div>
-      )}
-    </article>
+      </section>
+
+      {/* Booking Details Modal */}
+      {selectedBooking ? (
+        <div className="admin-modal-backdrop" onClick={() => setSelectedBooking(null)}>
+          <div className="admin-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="admin-modal-header">
+              <div>
+                <p className="admin-eyebrow">RESERVATION DETAILS</p>
+                <h3>Booking #{selectedBooking.bookingReference}</h3>
+              </div>
+              <button
+                className="admin-icon-button"
+                onClick={() => setSelectedBooking(null)}
+                type="button"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {statusError ? <ErrorNotice>{statusError}</ErrorNotice> : null}
+
+            <div className="admin-detail-grid">
+              <div className="admin-detail-item">
+                <span>Customer Name</span>
+                <strong>{selectedBooking.customerName}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Contact Email</span>
+                <strong>{selectedBooking.customerEmail}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Contact Phone</span>
+                <strong>{selectedBooking.customerPhone || "—"}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Rented Vehicle</span>
+                <strong>{selectedBooking.vehicleName}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Pickup Time</span>
+                <strong>{displayDate(selectedBooking.pickupDateTime)}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Return Time</span>
+                <strong>{displayDate(selectedBooking.returnDateTime)}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Rental Duration</span>
+                <strong>{selectedBooking.rentalDurationDays} Days</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Pickup Location</span>
+                <strong>{selectedBooking.pickupLocation}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Total Amount</span>
+                <strong>{formatINR(selectedBooking.totalAmount)}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Advance Paid</span>
+                <strong>{formatINR(selectedBooking.advanceAmount)}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Remaining Balance</span>
+                <strong>{formatINR(selectedBooking.remainingAmount)}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Payment Verification</span>
+                <strong>
+                  <span className={`admin-pill admin-pill--${selectedBooking.paymentStatus === "paid" ? "verified" : selectedBooking.paymentStatus === "partial" ? "pending" : "unpaid"}`}>
+                    {selectedBooking.paymentStatus}
+                  </span>
+                </strong>
+              </div>
+            </div>
+
+            {selectedBooking.documents ? (
+              <div style={{ marginTop: "0.5rem" }}>
+                <p className="admin-eyebrow">SUBMITTED DOCUMENTS</p>
+                <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap", fontSize: "0.8rem" }}>
+                  <span>ID Proof: {selectedBooking.documents.idProof || "Not provided"}</span>
+                  <span>Driver License: {selectedBooking.documents.originalProof || "Not provided"}</span>
+                </div>
+              </div>
+            ) : null}
+
+            <div style={{ borderTop: "1px solid var(--admin-border)", paddingTop: "1rem", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div>
+                <span style={{ fontSize: "0.75rem", color: "var(--admin-muted)" }}>Update Booking Status:</span>
+                <select
+                  className="admin-status-select"
+                  disabled={statusUpdating}
+                  onChange={(e) => updateStatus(selectedBooking.bookingReference, e.target.value)}
+                  style={{ marginLeft: "0.5rem" }}
+                  value={selectedBooking.status}
+                >
+                  <option value="pending">Pending</option>
+                  <option value="confirmed">Confirmed</option>
+                  <option value="completed">Completed</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </div>
+              <button
+                className="admin-button admin-button--secondary"
+                onClick={() => setSelectedBooking(null)}
+                type="button"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 }
 
-interface LocalSettings {
-  brand: string;
-  tagline: string;
-  phone: string;
-  address: string;
+// =============================================================================
+// SECTION 4: CUSTOMERS MANAGEMENT
+// =============================================================================
+interface CustomerDoc {
+  id: string;
+  name: string;
+  email: string;
+  phone?: string;
+  address?: string;
+  status: "active" | "deactivated";
+  notes?: string;
+  bookingsCount: number;
+  totalSpent: number;
+  createdAt: string;
 }
 
-const SETTINGS_KEY = "epicdrive-admin-settings-v2";
+interface CustomerDetailsPayload {
+  customer: CustomerDoc;
+  bookings: BookingDoc[];
+  enquiries: Array<{ _id: string; subject: string; message: string; createdAt: string }>;
+}
 
-function SettingsManagement() {
-  const [message, setMessage] = useState("");
-  const serialized = useSyncExternalStore(
-    (onChange) => {
-      window.addEventListener("storage", onChange);
-      window.addEventListener("epicdrive-admin-settings", onChange);
-      return () => {
-        window.removeEventListener("storage", onChange);
-        window.removeEventListener("epicdrive-admin-settings", onChange);
-      };
-    },
-    () => {
-      try {
-        return window.localStorage.getItem(SETTINGS_KEY) ?? "";
-      } catch (cause) {
-        return `__storage-error__:${cause instanceof Error ? cause.message : "Storage unavailable"}`;
-      }
-    },
-    () => "",
+function CustomersManagement() {
+  const [customers, setCustomers] = useState<CustomerDoc[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [error, setError] = useState("");
+  const [activeProfile, setActiveProfile] = useState<CustomerDetailsPayload | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [editNotes, setEditNotes] = useState("");
+  const [saveStatus, setSaveStatus] = useState("");
+
+  const loadCustomers = () => {
+    setLoading(true);
+    fetch("/api/admin/customers", { cache: "no-store" })
+      .then(async (res) => {
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(payload?.error ?? "Unable to load customer list.");
+        setCustomers(Array.isArray(payload?.customers) ? payload.customers : []);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : "Failed to load customers.");
+        setLoading(false);
+      });
+  };
+
+  useEffect(() => {
+    loadCustomers();
+  }, []);
+
+  const openProfile = async (id: string) => {
+    setProfileLoading(true);
+    setSaveStatus("");
+    try {
+      const res = await fetch(`/api/admin/customers/${encodeURIComponent(id)}`);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error ?? "Unable to load customer profile.");
+      setActiveProfile(data);
+      setEditNotes(data.customer?.notes ?? "");
+    } catch (err: unknown) {
+      window.alert(err instanceof Error ? err.message : "Could not open profile.");
+    } finally {
+      setProfileLoading(false);
+    }
+  };
+
+  const saveCustomerNotes = async () => {
+    if (!activeProfile) return;
+    setSaveStatus("Saving notes…");
+    try {
+      const res = await fetch(`/api/admin/customers/${encodeURIComponent(activeProfile.customer.email)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notes: editNotes }),
+      });
+      if (!res.ok) throw new Error("Unable to save notes.");
+      setSaveStatus("Notes saved successfully.");
+      loadCustomers();
+    } catch {
+      setSaveStatus("Failed to save notes.");
+    }
+  };
+
+  const toggleDeactivate = async () => {
+    if (!activeProfile) return;
+    const nextStatus = activeProfile.customer.status === "active" ? "deactivated" : "active";
+    if (!window.confirm(`Are you sure you want to mark this account as ${nextStatus}?`)) return;
+
+    try {
+      const res = await fetch(`/api/admin/customers/${encodeURIComponent(activeProfile.customer.email)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (!res.ok) throw new Error("Could not update customer status.");
+      setActiveProfile((prev) => (prev ? { ...prev, customer: { ...prev.customer, status: nextStatus } } : null));
+      loadCustomers();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Error changing status.");
+    }
+  };
+
+  const filtered = customers.filter((c) =>
+    `${c.name} ${c.email} ${c.phone ?? ""}`.toLowerCase().includes(search.toLowerCase()),
   );
-  const parsed = parseSettings(serialized);
-  const initialSettings = parsed.settings ?? {
-    brand: siteConfig.brand.name,
-    tagline: siteConfig.brand.tagline,
-    phone: siteConfig.contact.phone,
-    address: siteConfig.contact.address,
+
+  return (
+    <>
+      <PageIntro
+        description="View registered client profiles, booking frequency, total expenditure, and internal account notes."
+        eyebrow="CLIENTS"
+        title="Customer Management"
+      />
+      {error ? <ErrorNotice>{error}</ErrorNotice> : null}
+
+      <section className="admin-panel">
+        <div className="admin-filters">
+          <label className="admin-search">
+            <Search size={16} />
+            <span className="visually-hidden">Search customers</span>
+            <input
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search name, email, or phone..."
+              value={search}
+            />
+          </label>
+        </div>
+
+        {loading ? (
+          <p className="admin-muted">Loading customer records from MongoDB…</p>
+        ) : filtered.length ? (
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Customer Name</th>
+                  <th>Contact</th>
+                  <th>Bookings</th>
+                  <th>Total Spent</th>
+                  <th>Status</th>
+                  <th>Registered</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((c) => (
+                  <tr key={c.email}>
+                    <td>
+                      <strong>{c.name}</strong>
+                    </td>
+                    <td>
+                      <div>{c.email}</div>
+                      {c.phone ? <small className="admin-table__sub">{c.phone}</small> : null}
+                    </td>
+                    <td>
+                      <strong>{c.bookingsCount}</strong> trips
+                    </td>
+                    <td>
+                      <strong>{formatINR(c.totalSpent)}</strong>
+                    </td>
+                    <td>
+                      <StatusBadge status={c.status} />
+                    </td>
+                    <td>{displayDate(c.createdAt)}</td>
+                    <td>
+                      <button
+                        className="admin-button admin-button--quiet"
+                        disabled={profileLoading}
+                        onClick={() => openProfile(c.email)}
+                        type="button"
+                      >
+                        Profile
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState detail="Clients appear automatically as bookings or enquiries are created." title="No customer records found" />
+        )}
+      </section>
+
+      {/* Customer Profile Modal */}
+      {activeProfile ? (
+        <div className="admin-modal-backdrop" onClick={() => setActiveProfile(null)}>
+          <div className="admin-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="admin-modal-header">
+              <div>
+                <p className="admin-eyebrow">CUSTOMER PROFILE</p>
+                <h3>{activeProfile.customer.name}</h3>
+              </div>
+              <button
+                className="admin-icon-button"
+                onClick={() => setActiveProfile(null)}
+                type="button"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="admin-detail-grid">
+              <div className="admin-detail-item">
+                <span>Email</span>
+                <strong>{activeProfile.customer.email}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Phone</span>
+                <strong>{activeProfile.customer.phone || "—"}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Total Bookings</span>
+                <strong>{activeProfile.customer.bookingsCount} Completed Trips</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Account Status</span>
+                <strong>
+                  <StatusBadge status={activeProfile.customer.status} />
+                </strong>
+              </div>
+            </div>
+
+            {/* Internal Admin Notes */}
+            <div style={{ borderTop: "1px solid var(--admin-border)", paddingTop: "1rem" }}>
+              <label className="admin-field">
+                <span>Internal Account Notes (Visible to Admin only)</span>
+                <textarea
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  placeholder="Add notes about customer preferences, document verifications, etc."
+                  rows={3}
+                  value={editNotes}
+                />
+              </label>
+              <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", marginTop: "0.5rem" }}>
+                <button
+                  className="admin-button admin-button--primary"
+                  onClick={saveCustomerNotes}
+                  type="button"
+                >
+                  Save Notes
+                </button>
+                {saveStatus ? <span style={{ fontSize: "0.75rem", color: "var(--admin-lime)" }}>{saveStatus}</span> : null}
+              </div>
+            </div>
+
+            {/* Booking History */}
+            <div style={{ borderTop: "1px solid var(--admin-border)", paddingTop: "1rem" }}>
+              <p className="admin-eyebrow">BOOKING HISTORY</p>
+              {activeProfile.bookings && activeProfile.bookings.length > 0 ? (
+                <div className="admin-table-wrap">
+                  <table className="admin-table">
+                    <thead>
+                      <tr>
+                        <th>Reference</th>
+                        <th>Vehicle</th>
+                        <th>Date</th>
+                        <th>Amount</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {activeProfile.bookings.map((bk) => (
+                        <tr key={bk._id}>
+                          <td><strong>{bk.bookingReference}</strong></td>
+                          <td>{bk.vehicleName}</td>
+                          <td>{new Date(bk.pickupDateTime).toLocaleDateString()}</td>
+                          <td>{formatINR(bk.totalAmount)}</td>
+                          <td><StatusBadge status={bk.status} /></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="admin-muted">No past bookings found for this customer.</p>
+              )}
+            </div>
+
+            <div style={{ borderTop: "1px solid var(--admin-border)", paddingTop: "1rem", display: "flex", justifyContent: "space-between" }}>
+              <button
+                className="admin-button admin-button--quiet"
+                onClick={toggleDeactivate}
+                style={{ color: activeProfile.customer.status === "active" ? "#ef4444" : "#22c55e" }}
+                type="button"
+              >
+                {activeProfile.customer.status === "active" ? "Deactivate Account" : "Reactivate Account"}
+              </button>
+              <button
+                className="admin-button admin-button--secondary"
+                onClick={() => setActiveProfile(null)}
+                type="button"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+// =============================================================================
+// SECTION 5: DEALS MANAGEMENT
+// =============================================================================
+interface DealDoc {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  discount: number;
+  discountType?: "percentage" | "fixed";
+  code?: string;
+  badge?: string;
+  validity?: string;
+  terms?: string;
+  image?: string;
+  active: boolean;
+}
+
+function DealsManagement() {
+  const [deals, setDeals] = useState<DealDoc[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState<DealDoc | "new" | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const loadDeals = () => {
+    setLoading(true);
+    fetch("/api/admin/deals", { cache: "no-store" })
+      .then(async (res) => {
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(payload?.error ?? "Unable to load deals.");
+        setDeals(Array.isArray(payload?.deals) ? payload.deals : []);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : "Failed to load deals.");
+        setLoading(false);
+      });
+  };
+
+  useEffect(() => {
+    loadDeals();
+  }, []);
+
+  const toggleDeal = async (deal: DealDoc) => {
+    try {
+      const res = await fetch(`/api/admin/deals/${encodeURIComponent(deal.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ active: !deal.active }),
+      });
+      if (!res.ok) throw new Error("Could not toggle deal.");
+      loadDeals();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Error updating deal.");
+    }
+  };
+
+  const deleteDeal = async (deal: DealDoc) => {
+    if (!window.confirm(`Delete deal "${deal.title}"?`)) return;
+    try {
+      const res = await fetch(`/api/admin/deals/${encodeURIComponent(deal.id)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error("Could not delete deal.");
+      loadDeals();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Error deleting deal.");
+    }
+  };
+
+  const saveDeal = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setSaving(true);
+    const fd = new FormData(e.currentTarget);
+    const isNew = editing === "new";
+    const dealPayload = {
+      title: String(fd.get("title") ?? "").trim(),
+      slug: slugify(String(fd.get("slug") ?? "")),
+      discount: Number(fd.get("discount")),
+      discountType: fd.get("discountType") === "fixed" ? "fixed" : "percentage",
+      code: String(fd.get("code") ?? "").trim().toUpperCase(),
+      validity: String(fd.get("validity") ?? "").trim(),
+      description: String(fd.get("description") ?? "").trim(),
+      terms: String(fd.get("terms") ?? "").trim(),
+      image: String(fd.get("image") ?? "").trim(),
+      active: fd.get("active") === "on",
+    };
+
+    try {
+      const url = isNew ? "/api/admin/deals" : `/api/admin/deals/${encodeURIComponent((editing as DealDoc).id)}`;
+      const res = await fetch(url, {
+        method: isNew ? "POST" : "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(dealPayload),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error ?? "Unable to save deal.");
+      setEditing(null);
+      loadDeals();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Error saving deal.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <>
-      <PageIntro description="Edit a local preview of the current website configuration." eyebrow="CONFIGURATION" title="Website settings" />
-      <DataNotice>Settings are saved only in this browser. They do not update the source configuration or public deployment; no external integrations are connected.</DataNotice>
-      {parsed.error ? <ErrorNotice>{parsed.error}</ErrorNotice> : null}
-      <SettingsEditor
-        initialSettings={initialSettings}
-        key={serialized || "defaults"}
-        onStatus={setMessage}
+      <PageIntro
+        action={
+          <button className="admin-button admin-button--primary" onClick={() => setEditing("new")} type="button">
+            <Plus size={16} /> Add Offer
+          </button>
+        }
+        description="Configure promo codes, percentage or fixed discounts, and active public offers synced to MongoDB."
+        eyebrow="MARKETING"
+        title="Deals &amp; Offers"
       />
-      {message ? <p aria-live="polite" className="admin-settings-message">{message}</p> : null}
-      <div className="admin-integration-note"><UsersRound size={17} /><p><strong>Prototype limitations</strong><br />Fleet authentication and MongoDB are connected. Email/SMS notifications and persistence for other prototype admin sections are not connected.</p></div>
+      {error ? <ErrorNotice>{error}</ErrorNotice> : null}
+
+      <section className="admin-panel">
+        {loading ? (
+          <p className="admin-muted">Loading deals from MongoDB…</p>
+        ) : deals.length ? (
+          <div className="admin-deal-list">
+            {deals.map((deal) => (
+              <article className="admin-deal-row" key={deal.id}>
+                <div className="admin-deal-row__discount">
+                  {deal.discount}
+                  <span>{deal.discountType === "fixed" ? "₹" : "%"}</span>
+                </div>
+                <div className="admin-deal-row__content">
+                  <div className="admin-deal-row__title">
+                    <h3>{deal.title}</h3>
+                    <StatusBadge status={deal.active ? "active" : "inactive"} />
+                    {deal.code ? <code style={{ fontSize: "0.75rem", background: "rgba(255,255,255,0.08)", padding: "0.2rem 0.5rem", borderRadius: "4px" }}>{deal.code}</code> : null}
+                  </div>
+                  <p>{deal.description}</p>
+                  <small>{deal.validity} · /deals#{deal.slug}</small>
+                </div>
+                <div className="admin-row-actions">
+                  <button className="admin-button admin-button--quiet" onClick={() => setEditing(deal)} type="button">
+                    Edit
+                  </button>
+                  <button
+                    className="admin-button admin-button--quiet"
+                    onClick={() => toggleDeal(deal)}
+                    type="button"
+                  >
+                    {deal.active ? "Deactivate" : "Activate"}
+                  </button>
+                  <button
+                    className="admin-icon-button admin-delete-button"
+                    onClick={() => deleteDeal(deal)}
+                    type="button"
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <EmptyState detail="Create an offer to showcase it on the public site." title="No offers created yet" />
+        )}
+      </section>
+
+      {/* Deal Editor Modal */}
+      {editing ? (
+        <div className="admin-modal-backdrop" onClick={() => setEditing(null)}>
+          <div className="admin-modal-card" onClick={(e) => e.stopPropagation()}>
+            <form onSubmit={saveDeal}>
+              <div className="admin-modal-header">
+                <div>
+                  <p className="admin-eyebrow">{editing === "new" ? "NEW OFFER" : "EDIT OFFER"}</p>
+                  <h3>{editing === "new" ? "Create Discount Deal" : editing.title}</h3>
+                </div>
+                <button className="admin-icon-button" onClick={() => setEditing(null)} type="button">
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="admin-form-grid" style={{ marginTop: "1rem" }}>
+                <Field label="Offer Title" required>
+                  <input defaultValue={editing === "new" ? "" : editing.title} name="title" required />
+                </Field>
+                <Field label="URL Slug" required>
+                  <input defaultValue={editing === "new" ? "" : editing.slug} name="slug" required />
+                </Field>
+                <Field label="Promo Code">
+                  <input defaultValue={editing === "new" ? "" : editing.code ?? ""} name="code" placeholder="e.g. EARLYBIRD20" />
+                </Field>
+                <Field label="Discount Amount" required>
+                  <input defaultValue={editing === "new" ? 15 : editing.discount} min="1" name="discount" required type="number" />
+                </Field>
+                <Field label="Discount Type" required>
+                  <select defaultValue={editing === "new" ? "percentage" : editing.discountType ?? "percentage"} name="discountType">
+                    <option value="percentage">Percentage (%)</option>
+                    <option value="fixed">Fixed Amount (₹)</option>
+                  </select>
+                </Field>
+                <Field label="Validity Label" required>
+                  <input defaultValue={editing === "new" ? "Valid for all bookings" : editing.validity ?? ""} name="validity" required />
+                </Field>
+                <Field className="admin-form-grid__wide" label="Short Description" required>
+                  <textarea defaultValue={editing === "new" ? "" : editing.description} name="description" required rows={2} />
+                </Field>
+                <Field className="admin-form-grid__wide" label="Terms &amp; Conditions">
+                  <textarea defaultValue={editing === "new" ? "" : editing.terms ?? ""} name="terms" rows={2} />
+                </Field>
+                <Field className="admin-form-grid__wide" label="Image URL or Asset Reference">
+                  <input defaultValue={editing === "new" ? "/images/vehicles/kia-carens-clavis.jpg" : editing.image ?? ""} name="image" />
+                </Field>
+              </div>
+
+              <label className="admin-toggle-row" style={{ marginTop: "1rem" }}>
+                <span>
+                  <strong>Active Offer</strong>
+                  <small>Active offers appear immediately in the public deals carousel.</small>
+                </span>
+                <input defaultChecked={editing === "new" ? true : editing.active} name="active" type="checkbox" />
+              </label>
+
+              <div className="admin-form-actions" style={{ marginTop: "1.25rem" }}>
+                <button className="admin-button admin-button--secondary" onClick={() => setEditing(null)} type="button">
+                  Cancel
+                </button>
+                <button className="admin-button admin-button--primary" disabled={saving} type="submit">
+                  {saving ? "Saving…" : "Save Offer"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
     </>
   );
 }
 
-function parseSettings(serialized: string): { settings?: LocalSettings; error?: string } {
-  if (!serialized) return {};
-  if (serialized.startsWith("__storage-error__:")) {
-    return { error: serialized.slice("__storage-error__:".length) };
-  }
-  try {
-    const parsed: unknown = JSON.parse(serialized);
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      !("brand" in parsed) ||
-      !("tagline" in parsed) ||
-      !("phone" in parsed) ||
-      !("address" in parsed)
-    ) {
-      return { error: "Saved settings have an invalid format." };
-    }
-    const { brand, tagline, phone, address } = parsed;
-    if (
-      typeof brand !== "string" ||
-      typeof tagline !== "string" ||
-      typeof phone !== "string" ||
-      typeof address !== "string"
-    ) {
-      return { error: "Saved settings have an invalid format." };
-    }
-    return { settings: { brand, tagline, phone, address } };
-  } catch {
-    return { error: "Saved settings are not valid JSON." };
-  }
+// =============================================================================
+// SECTION 6: ENQUIRIES MANAGEMENT
+// =============================================================================
+interface EnquiryDoc {
+  id: string;
+  name: string;
+  email: string;
+  phone?: string;
+  subject: string;
+  message: string;
+  status: "new" | "contacted" | "in-progress" | "resolved";
+  adminNotes?: string;
+  createdAt: string;
 }
 
-function SettingsEditor({
-  initialSettings,
-  onStatus,
-}: {
-  initialSettings: LocalSettings;
-  onStatus: (message: string) => void;
-}) {
-  const [settings, setSettings] = useState(initialSettings);
+function EnquiriesManagement() {
+  const [enquiries, setEnquiries] = useState<EnquiryDoc[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [activeEnquiry, setActiveEnquiry] = useState<EnquiryDoc | null>(null);
+  const [adminNotes, setAdminNotes] = useState("");
+  const [savingNotes, setSavingNotes] = useState(false);
 
-  function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  const loadEnquiries = () => {
+    setLoading(true);
+    fetch("/api/admin/enquiries", { cache: "no-store" })
+      .then(async (res) => {
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(payload?.error ?? "Unable to load enquiries.");
+        setEnquiries(Array.isArray(payload?.enquiries) ? payload.enquiries : []);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : "Failed to load enquiries.");
+        setLoading(false);
+      });
+  };
+
+  useEffect(() => {
+    loadEnquiries();
+  }, []);
+
+  const changeStatus = async (id: string, newStatus: string) => {
     try {
-      window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-      window.dispatchEvent(new Event("epicdrive-admin-settings"));
-      onStatus("Settings saved in this browser. Public source configuration has not been changed.");
-    } catch (cause) {
-      onStatus(cause instanceof Error ? cause.message : "Unable to save local settings.");
+      const res = await fetch(`/api/admin/enquiries/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: newStatus }),
+      });
+      if (!res.ok) throw new Error("Could not update status.");
+      setEnquiries((prev) =>
+        prev.map((e) => (e.id === id ? { ...e, status: newStatus as EnquiryDoc["status"] } : e)),
+      );
+      if (activeEnquiry && activeEnquiry.id === id) {
+        setActiveEnquiry((prev) => (prev ? { ...prev, status: newStatus as EnquiryDoc["status"] } : null));
+      }
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Error updating status.");
     }
+  };
+
+  const saveNotes = async () => {
+    if (!activeEnquiry) return;
+    setSavingNotes(true);
+    try {
+      const res = await fetch(`/api/admin/enquiries/${encodeURIComponent(activeEnquiry.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ adminNotes }),
+      });
+      if (!res.ok) throw new Error("Could not save notes.");
+      setActiveEnquiry((prev) => (prev ? { ...prev, adminNotes } : null));
+      loadEnquiries();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Error saving notes.");
+    } finally {
+      setSavingNotes(false);
+    }
+  };
+
+  const deleteEnquiry = async (id: string) => {
+    if (!window.confirm("Delete this customer enquiry record?")) return;
+    try {
+      const res = await fetch(`/api/admin/enquiries/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error("Could not delete enquiry.");
+      if (activeEnquiry?.id === id) setActiveEnquiry(null);
+      loadEnquiries();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Error deleting enquiry.");
+    }
+  };
+
+  const filtered = enquiries.filter((item) => {
+    const matchesSearch = `${item.name} ${item.email} ${item.phone ?? ""} ${item.subject} ${item.message}`
+      .toLowerCase()
+      .includes(search.toLowerCase());
+    return matchesSearch && (statusFilter === "all" || item.status === statusFilter);
+  });
+
+  return (
+    <>
+      <PageIntro
+        description="Review inbound messages submitted through the website contact form, assign follow-up statuses, and record notes."
+        eyebrow="COMMUNICATION"
+        title="Contact Enquiries"
+      />
+      {error ? <ErrorNotice>{error}</ErrorNotice> : null}
+
+      <section className="admin-panel">
+        <div className="admin-filters">
+          <label className="admin-search">
+            <Search size={16} />
+            <span className="visually-hidden">Search enquiries</span>
+            <input
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search name, email, subject, or message..."
+              value={search}
+            />
+          </label>
+          <label className="admin-select-label">
+            <span className="visually-hidden">Filter by status</span>
+            <select onChange={(e) => setStatusFilter(e.target.value)} value={statusFilter}>
+              <option value="all">All statuses</option>
+              <option value="new">New</option>
+              <option value="contacted">Contacted</option>
+              <option value="in-progress">In progress</option>
+              <option value="resolved">Resolved</option>
+            </select>
+          </label>
+        </div>
+
+        {loading ? (
+          <p className="admin-muted">Loading contact submissions from MongoDB…</p>
+        ) : filtered.length ? (
+          <div className="admin-enquiry-list">
+            {filtered.map((item) => (
+              <article className="admin-enquiry-card" key={item.id}>
+                <div className="admin-enquiry-card__header">
+                  <div>
+                    <h3>{item.subject}</h3>
+                    <p>
+                      {item.name} · <a href={`mailto:${item.email}`}>{item.email}</a>
+                      {item.phone ? ` · ${item.phone}` : ""}
+                    </p>
+                  </div>
+                  <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+                    <select
+                      className="admin-status-select"
+                      onChange={(e) => changeStatus(item.id, e.target.value)}
+                      value={item.status}
+                    >
+                      <option value="new">New</option>
+                      <option value="contacted">Contacted</option>
+                      <option value="in-progress">In progress</option>
+                      <option value="resolved">Resolved</option>
+                    </select>
+                    <button
+                      className="admin-button admin-button--quiet"
+                      onClick={() => {
+                        setActiveEnquiry(item);
+                        setAdminNotes(item.adminNotes ?? "");
+                      }}
+                      type="button"
+                    >
+                      View &amp; Notes
+                    </button>
+                    <button
+                      className="admin-icon-button admin-delete-button"
+                      onClick={() => deleteEnquiry(item.id)}
+                      type="button"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                </div>
+                <p className="admin-enquiry-card__message">{item.message}</p>
+                <small>Received {displayDate(item.createdAt)}</small>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <EmptyState detail="When users fill out the contact form, submissions appear here." title="No enquiries found" />
+        )}
+      </section>
+
+      {/* Enquiry Detail & Internal Notes Drawer/Modal */}
+      {activeEnquiry ? (
+        <div className="admin-modal-backdrop" onClick={() => setActiveEnquiry(null)}>
+          <div className="admin-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="admin-modal-header">
+              <div>
+                <p className="admin-eyebrow">ENQUIRY DETAILS</p>
+                <h3>{activeEnquiry.subject}</h3>
+              </div>
+              <button className="admin-icon-button" onClick={() => setActiveEnquiry(null)} type="button">
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="admin-detail-grid">
+              <div className="admin-detail-item">
+                <span>Sender Name</span>
+                <strong>{activeEnquiry.name}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Email Address</span>
+                <strong>{activeEnquiry.email}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Phone</span>
+                <strong>{activeEnquiry.phone || "—"}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Date Received</span>
+                <strong>{displayDate(activeEnquiry.createdAt)}</strong>
+              </div>
+            </div>
+
+            <div style={{ background: "var(--admin-card)", padding: "1rem", borderRadius: "0.5rem", border: "1px solid var(--admin-border)" }}>
+              <span style={{ fontSize: "0.65rem", color: "var(--admin-muted)", textTransform: "uppercase" }}>Full Message</span>
+              <p style={{ marginTop: "0.5rem", fontSize: "0.85rem", whiteSpace: "pre-wrap", lineHeight: 1.6 }}>{activeEnquiry.message}</p>
+            </div>
+
+            <div style={{ borderTop: "1px solid var(--admin-border)", paddingTop: "1rem" }}>
+              <label className="admin-field">
+                <span>Internal Admin Notes</span>
+                <textarea
+                  onChange={(e) => setAdminNotes(e.target.value)}
+                  placeholder="Record follow-up calls, customer quotes, or team resolutions..."
+                  rows={3}
+                  value={adminNotes}
+                />
+              </label>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "0.75rem" }}>
+                <button className="admin-button admin-button--primary" disabled={savingNotes} onClick={saveNotes} type="button">
+                  {savingNotes ? "Saving…" : "Save Notes"}
+                </button>
+                <button className="admin-button admin-button--secondary" onClick={() => setActiveEnquiry(null)} type="button">
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+// =============================================================================
+// SECTION 7: TESTIMONIALS MANAGEMENT
+// =============================================================================
+interface TestimonialDoc {
+  id: string;
+  customerName: string;
+  role?: string;
+  vehicle?: string;
+  content: string;
+  rating: number;
+  isApproved: boolean;
+  isFeatured: boolean;
+  reviewDate?: string;
+}
+
+function TestimonialsManagement() {
+  const [testimonials, setTestimonials] = useState<TestimonialDoc[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState<TestimonialDoc | "new" | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const loadTestimonials = () => {
+    setLoading(true);
+    fetch("/api/admin/testimonials", { cache: "no-store" })
+      .then(async (res) => {
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(payload?.error ?? "Unable to load reviews.");
+        setTestimonials(Array.isArray(payload?.testimonials) ? payload.testimonials : []);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : "Failed to load reviews.");
+        setLoading(false);
+      });
+  };
+
+  useEffect(() => {
+    loadTestimonials();
+  }, []);
+
+  const toggleApproval = async (test: TestimonialDoc) => {
+    try {
+      const res = await fetch(`/api/admin/testimonials/${encodeURIComponent(test.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isApproved: !test.isApproved }),
+      });
+      if (!res.ok) throw new Error("Could not update approval status.");
+      loadTestimonials();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Error updating approval.");
+    }
+  };
+
+  const deleteTestimonial = async (id: string) => {
+    if (!window.confirm("Delete this customer testimonial?")) return;
+    try {
+      const res = await fetch(`/api/admin/testimonials/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error("Could not delete testimonial.");
+      loadTestimonials();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Error deleting testimonial.");
+    }
+  };
+
+  const saveTestimonial = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setSaving(true);
+    const fd = new FormData(e.currentTarget);
+    const isNew = editing === "new";
+    const payload = {
+      customerName: String(fd.get("customerName") ?? "").trim(),
+      role: String(fd.get("role") ?? "Customer").trim(),
+      vehicle: String(fd.get("vehicle") ?? "").trim(),
+      rating: Number(fd.get("rating") || 5),
+      content: String(fd.get("content") ?? "").trim(),
+      isApproved: fd.get("isApproved") === "on",
+      isFeatured: fd.get("isFeatured") === "on",
+    };
+
+    try {
+      const url = isNew
+        ? "/api/admin/testimonials"
+        : `/api/admin/testimonials/${encodeURIComponent((editing as TestimonialDoc).id)}`;
+      const res = await fetch(url, {
+        method: isNew ? "POST" : "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error("Unable to save testimonial.");
+      setEditing(null);
+      loadTestimonials();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Error saving review.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <PageIntro
+        action={
+          <button className="admin-button admin-button--primary" onClick={() => setEditing("new")} type="button">
+            <Plus size={16} /> Add Testimonial
+          </button>
+        }
+        description="Approve, edit, or reject customer feedback. Only approved reviews appear on the live website."
+        eyebrow="SOCIAL PROOF"
+        title="Testimonials &amp; Reviews"
+      />
+      {error ? <ErrorNotice>{error}</ErrorNotice> : null}
+
+      <section className="admin-panel">
+        {loading ? (
+          <p className="admin-muted">Loading reviews from MongoDB…</p>
+        ) : testimonials.length ? (
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Customer</th>
+                  <th>Vehicle Rented</th>
+                  <th>Rating</th>
+                  <th>Review Excerpt</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {testimonials.map((t) => (
+                  <tr key={t.id}>
+                    <td>
+                      <strong>{t.customerName}</strong>
+                      <small className="admin-table__sub">{t.role || "Customer"}</small>
+                    </td>
+                    <td>{t.vehicle || "General Feedback"}</td>
+                    <td>
+                      <div className="admin-rating-stars">
+                        {Array.from({ length: 5 }, (_, i) => (
+                          <Star fill={i < t.rating ? "currentColor" : "none"} key={i} size={14} />
+                        ))}
+                      </div>
+                    </td>
+                    <td style={{ maxWidth: "20rem" }}>
+                      <p style={{ margin: 0, fontSize: "0.75rem", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        &ldquo;{t.content}&rdquo;
+                      </p>
+                    </td>
+                    <td>
+                      <span className={`admin-pill admin-pill--${t.isApproved ? "verified" : "unpaid"}`}>
+                        {t.isApproved ? "Approved" : "Pending"}
+                      </span>
+                    </td>
+                    <td>
+                      <div className="admin-row-actions">
+                        <button
+                          className="admin-button admin-button--quiet"
+                          onClick={() => toggleApproval(t)}
+                          type="button"
+                        >
+                          {t.isApproved ? "Reject" : "Approve"}
+                        </button>
+                        <button
+                          className="admin-button admin-button--quiet"
+                          onClick={() => setEditing(t)}
+                          type="button"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          className="admin-icon-button admin-delete-button"
+                          onClick={() => deleteTestimonial(t.id)}
+                          type="button"
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState detail="Create or approve reviews to display on the public website." title="No testimonials yet" />
+        )}
+      </section>
+
+      {/* Testimonial Editor Modal */}
+      {editing ? (
+        <div className="admin-modal-backdrop" onClick={() => setEditing(null)}>
+          <div className="admin-modal-card" onClick={(e) => e.stopPropagation()}>
+            <form onSubmit={saveTestimonial}>
+              <div className="admin-modal-header">
+                <div>
+                  <p className="admin-eyebrow">{editing === "new" ? "NEW TESTIMONIAL" : "EDIT TESTIMONIAL"}</p>
+                  <h3>{editing === "new" ? "Add Customer Review" : `Edit review from ${editing.customerName}`}</h3>
+                </div>
+                <button className="admin-icon-button" onClick={() => setEditing(null)} type="button">
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="admin-form-grid" style={{ marginTop: "1rem" }}>
+                <Field label="Customer Name" required>
+                  <input defaultValue={editing === "new" ? "" : editing.customerName} name="customerName" required />
+                </Field>
+                <Field label="Customer Role / Title">
+                  <input defaultValue={editing === "new" ? "Verified Customer" : editing.role ?? ""} name="role" />
+                </Field>
+                <Field label="Vehicle Rented">
+                  <input defaultValue={editing === "new" ? "" : editing.vehicle ?? ""} name="vehicle" placeholder="e.g. Kia Carens Clavis" />
+                </Field>
+                <Field label="Rating (1 to 5 Stars)" required>
+                  <select defaultValue={editing === "new" ? 5 : editing.rating} name="rating">
+                    <option value={5}>5 Stars - Outstanding</option>
+                    <option value={4}>4 Stars - Great</option>
+                    <option value={3}>3 Stars - Good</option>
+                    <option value={2}>2 Stars - Fair</option>
+                    <option value={1}>1 Star - Poor</option>
+                  </select>
+                </Field>
+                <Field className="admin-form-grid__wide" label="Customer Feedback" required>
+                  <textarea defaultValue={editing === "new" ? "" : editing.content} name="content" required rows={4} />
+                </Field>
+              </div>
+
+              <label className="admin-toggle-row" style={{ marginTop: "1rem" }}>
+                <span>
+                  <strong>Approve Testimonial</strong>
+                  <small>Approved testimonials immediately show up on the public homepage.</small>
+                </span>
+                <input defaultChecked={editing === "new" ? true : editing.isApproved} name="isApproved" type="checkbox" />
+              </label>
+
+              <label className="admin-toggle-row">
+                <span>
+                  <strong>Featured Review</strong>
+                  <small>Prioritize this quote in main testimonial highlights.</small>
+                </span>
+                <input defaultChecked={editing === "new" ? false : editing.isFeatured} name="isFeatured" type="checkbox" />
+              </label>
+
+              <div className="admin-form-actions" style={{ marginTop: "1.25rem" }}>
+                <button className="admin-button admin-button--secondary" onClick={() => setEditing(null)} type="button">
+                  Cancel
+                </button>
+                <button className="admin-button admin-button--primary" disabled={saving} type="submit">
+                  {saving ? "Saving…" : "Save Testimonial"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+// =============================================================================
+// SECTION 8: GALLERY MANAGEMENT
+// =============================================================================
+interface GalleryDoc {
+  id: string;
+  title: string;
+  caption?: string;
+  category: string;
+  mediaUrl: string;
+  mediaType: "image" | "video";
+  isFeatured: boolean;
+  isPublished: boolean;
+}
+
+function GalleryManagement() {
+  const [items, setItems] = useState<GalleryDoc[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState<GalleryDoc | "new" | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const loadGallery = () => {
+    setLoading(true);
+    fetch("/api/admin/gallery", { cache: "no-store" })
+      .then(async (res) => {
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(payload?.error ?? "Unable to load gallery.");
+        setItems(Array.isArray(payload?.items) ? payload.items : []);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : "Failed to load gallery.");
+        setLoading(false);
+      });
+  };
+
+  useEffect(() => {
+    loadGallery();
+  }, []);
+
+  const togglePublished = async (item: GalleryDoc) => {
+    try {
+      const res = await fetch(`/api/admin/gallery/${encodeURIComponent(item.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isPublished: !item.isPublished }),
+      });
+      if (!res.ok) throw new Error("Could not toggle visibility.");
+      loadGallery();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Error updating gallery.");
+    }
+  };
+
+  const deleteMedia = async (id: string) => {
+    if (!window.confirm("Remove this item from the media gallery?")) return;
+    try {
+      const res = await fetch(`/api/admin/gallery/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error("Could not delete gallery item.");
+      loadGallery();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Error deleting media.");
+    }
+  };
+
+  const saveMedia = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setSaving(true);
+    const fd = new FormData(e.currentTarget);
+    const isNew = editing === "new";
+    const payload = {
+      title: String(fd.get("title") ?? "").trim(),
+      caption: String(fd.get("caption") ?? "").trim(),
+      category: String(fd.get("category") ?? "Fleet").trim(),
+      mediaUrl: String(fd.get("mediaUrl") ?? "").trim(),
+      mediaType: fd.get("mediaType") === "video" ? "video" : "image",
+      isFeatured: fd.get("isFeatured") === "on",
+      isPublished: fd.get("isPublished") === "on",
+    };
+
+    try {
+      const url = isNew
+        ? "/api/admin/gallery"
+        : `/api/admin/gallery/${encodeURIComponent((editing as GalleryDoc).id)}`;
+      const res = await fetch(url, {
+        method: isNew ? "POST" : "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error("Unable to save media item.");
+      setEditing(null);
+      loadGallery();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Error saving media item.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <PageIntro
+        action={
+          <button className="admin-button admin-button--primary" onClick={() => setEditing("new")} type="button">
+            <Plus size={16} /> Add Media
+          </button>
+        }
+        description="Organize vehicle photographs and promotional video assets stored permanently in MongoDB."
+        eyebrow="MEDIA"
+        title="Website Gallery"
+      />
+      {error ? <ErrorNotice>{error}</ErrorNotice> : null}
+
+      <section className="admin-panel">
+        {loading ? (
+          <p className="admin-muted">Loading gallery media from MongoDB…</p>
+        ) : items.length ? (
+          <div className="admin-gallery-grid">
+            {items.map((item) => (
+              <article className="admin-panel admin-gallery-card" key={item.id}>
+                <div className="admin-gallery-card__preview">
+                  {item.mediaType === "video" ? (
+                    <video controls muted preload="none" src={item.mediaUrl} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                  ) : (
+                    <Image alt={item.title} height={170} src={item.mediaUrl} unoptimized width={300} />
+                  )}
+                </div>
+                <div>
+                  <strong>{item.title}</strong>
+                  <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.25rem", flexWrap: "wrap" }}>
+                    <StatusBadge status={item.isPublished ? "published" : "unpublished"} />
+                    <span style={{ fontSize: "0.65rem", color: "var(--admin-muted)" }}>{item.category}</span>
+                  </div>
+                  {item.caption ? <p style={{ fontSize: "0.72rem", color: "var(--admin-muted)", margin: "0.3rem 0" }}>{item.caption}</p> : null}
+                  <code>{item.mediaUrl}</code>
+                </div>
+                <div className="admin-gallery-card__actions">
+                  <button className="admin-button admin-button--quiet" onClick={() => togglePublished(item)} type="button">
+                    {item.isPublished ? "Unpublish" : "Publish"}
+                  </button>
+                  <button className="admin-button admin-button--quiet" onClick={() => setEditing(item)} type="button">
+                    Edit
+                  </button>
+                  <button className="admin-button admin-button--quiet" onClick={() => deleteMedia(item.id)} type="button">
+                    Remove
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <EmptyState detail="Upload photos or videos to populate your website showcase." title="Gallery is empty" />
+        )}
+      </section>
+
+      {/* Gallery Editor Modal */}
+      {editing ? (
+        <div className="admin-modal-backdrop" onClick={() => setEditing(null)}>
+          <div className="admin-modal-card" onClick={(e) => e.stopPropagation()}>
+            <form onSubmit={saveMedia}>
+              <div className="admin-modal-header">
+                <div>
+                  <p className="admin-eyebrow">{editing === "new" ? "NEW MEDIA" : "EDIT MEDIA"}</p>
+                  <h3>{editing === "new" ? "Add Gallery Media" : editing.title}</h3>
+                </div>
+                <button className="admin-icon-button" onClick={() => setEditing(null)} type="button">
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="admin-form-grid" style={{ marginTop: "1rem" }}>
+                <Field label="Media Title" required>
+                  <input defaultValue={editing === "new" ? "" : editing.title} name="title" required />
+                </Field>
+                <Field label="Category" required>
+                  <select defaultValue={editing === "new" ? "Fleet" : editing.category} name="category">
+                    <option value="Fleet">Fleet</option>
+                    <option value="Branding">Branding</option>
+                    <option value="Showcase">Showcase</option>
+                    <option value="Deliveries">Doorstep Deliveries</option>
+                  </select>
+                </Field>
+                <Field label="Media Type" required>
+                  <select defaultValue={editing === "new" ? "image" : editing.mediaType} name="mediaType">
+                    <option value="image">Image</option>
+                    <option value="video">Video</option>
+                  </select>
+                </Field>
+                <Field className="admin-form-grid__wide" label="Media URL or Asset Path" required>
+                  <input defaultValue={editing === "new" ? "" : editing.mediaUrl} name="mediaUrl" placeholder="https://… or /images/vehicles/example.jpg" required />
+                </Field>
+                <Field className="admin-form-grid__wide" label="Caption / Description">
+                  <textarea defaultValue={editing === "new" ? "" : editing.caption ?? ""} name="caption" rows={2} />
+                </Field>
+              </div>
+
+              <label className="admin-toggle-row" style={{ marginTop: "1rem" }}>
+                <span>
+                  <strong>Publish to Website</strong>
+                  <small>Make visible in public gallery.</small>
+                </span>
+                <input defaultChecked={editing === "new" ? true : editing.isPublished} name="isPublished" type="checkbox" />
+              </label>
+
+              <label className="admin-toggle-row">
+                <span>
+                  <strong>Featured Asset</strong>
+                  <small>Highlight in premier showcase spots.</small>
+                </span>
+                <input defaultChecked={editing === "new" ? false : editing.isFeatured} name="isFeatured" type="checkbox" />
+              </label>
+
+              <div className="admin-form-actions" style={{ marginTop: "1.25rem" }}>
+                <button className="admin-button admin-button--secondary" onClick={() => setEditing(null)} type="button">
+                  Cancel
+                </button>
+                <button className="admin-button admin-button--primary" disabled={saving} type="submit">
+                  {saving ? "Saving…" : "Save Media"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+// =============================================================================
+// SECTION 9: WEBSITE SETTINGS
+// =============================================================================
+interface SiteSettings {
+  brand: string;
+  tagline: string;
+  description: string;
+  phone: string;
+  email: string;
+  address: string;
+  logo: string;
+  seoTitle?: string;
+  seoDescription?: string;
+  socials?: Record<string, { url: string; hidden: boolean }>;
+}
+
+function SettingsManagement() {
+  const [settings, setSettings] = useState<SiteSettings | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [statusMessage, setStatusMessage] = useState("");
+
+  const defaultSocials: Record<string, { url: string; hidden: boolean }> = {};
+  DEFAULT_SOCIAL_PLATFORMS.forEach((platform) => {
+    defaultSocials[platform.id] = { url: platform.url, hidden: platform.hidden };
+  });
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/admin/settings", { cache: "no-store" })
+      .then(async (res) => {
+        const payload = await res.json().catch(() => null);
+        if (active && payload?.settings) {
+          setSettings({
+            brand: payload.settings.brand || siteConfig.brand.name,
+            tagline: payload.settings.tagline || siteConfig.brand.tagline,
+            description: payload.settings.description || "Premium self-drive and luxury car rentals in Madurai with transparent pricing.",
+            phone: payload.settings.phone || siteConfig.contact.phone,
+            email: payload.settings.email || "bookings@epicdrive.in",
+            address: payload.settings.address || siteConfig.contact.address,
+            logo: payload.settings.logo || "/images/brand/epicdrive-logo.svg",
+            seoTitle: payload.settings.seoTitle || "EPICDRIVE - Car Rentals Madurai",
+            seoDescription: payload.settings.seoDescription || "Book self-drive and luxury cars in Madurai.",
+            socials: { ...defaultSocials, ...(payload.settings.socials ?? {}) },
+          });
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const updateSocial = (id: string, updates: Partial<{ url: string; hidden: boolean }>) => {
+    setSettings((current) => {
+      if (!current) return current;
+      const currentSocials = current.socials ?? {};
+      const currentItem = currentSocials[id] ?? {
+        url: DEFAULT_SOCIAL_PLATFORMS.find((p) => p.id === id)?.url ?? "",
+        hidden: false,
+      };
+      return {
+        ...current,
+        socials: {
+          ...currentSocials,
+          [id]: { ...currentItem, ...updates },
+        },
+      };
+    });
+  };
+
+  const saveSettings = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!settings) return;
+    setSaving(true);
+    setStatusMessage("");
+
+    try {
+      const res = await fetch("/api/admin/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(settings),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error ?? "Unable to save settings.");
+
+      // Sync with localStorage for instant live reactivity across public tabs
+      try {
+        window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+        window.dispatchEvent(new Event(SETTINGS_CHANGE_EVENT));
+      } catch {}
+
+      setStatusMessage("Settings and footer configuration saved to MongoDB and synced live successfully!");
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : "Error saving settings.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading || !settings) {
+    return (
+      <section className="admin-panel">
+        <p className="admin-muted">Loading website settings from MongoDB…</p>
+      </section>
+    );
   }
 
   return (
-    <form className="admin-panel admin-settings-form" onSubmit={save}>
-      <div className="admin-form-section__title"><h3>Brand and contact information</h3><p>Starting values come from the current site configuration.</p></div>
-      <div className="admin-form-grid">
-        <Field label="Brand name" required><input onChange={(event) => setSettings((value) => ({ ...value, brand: event.target.value }))} required value={settings.brand} /></Field>
-        <Field label="Tagline" required><input onChange={(event) => setSettings((value) => ({ ...value, tagline: event.target.value }))} required value={settings.tagline} /></Field>
-        <Field label="Contact phone" required><input onChange={(event) => setSettings((value) => ({ ...value, phone: event.target.value }))} required value={settings.phone} /></Field>
-        <Field className="admin-form-grid__wide" label="Address" required><input onChange={(event) => setSettings((value) => ({ ...value, address: event.target.value }))} required value={settings.address} /></Field>
-      </div>
-      <div className="admin-form-actions"><button className="admin-button admin-button--primary" type="submit">Save local settings</button></div>
-    </form>
+    <>
+      <PageIntro
+        description="Configure your business identity, contact channels, SEO metadata, and footer social links stored in MongoDB."
+        eyebrow="CONFIGURATION"
+        title="Website Settings"
+      />
+
+      <form className="admin-panel admin-settings-form" onSubmit={saveSettings}>
+        <div className="admin-form-section__title">
+          <h3>Brand and contact information</h3>
+          <p>These values power the website navigation, contact details, and footer.</p>
+        </div>
+        <div className="admin-form-grid">
+          <Field label="Brand Name" required>
+            <input
+              onChange={(e) => setSettings({ ...settings, brand: e.target.value })}
+              required
+              value={settings.brand}
+            />
+          </Field>
+          <Field label="Tagline" required>
+            <input
+              onChange={(e) => setSettings({ ...settings, tagline: e.target.value })}
+              required
+              value={settings.tagline}
+            />
+          </Field>
+          <Field label="Contact Phone" required>
+            <input
+              onChange={(e) => setSettings({ ...settings, phone: e.target.value })}
+              required
+              value={settings.phone}
+            />
+          </Field>
+          <Field label="Contact Email" required>
+            <input
+              onChange={(e) => setSettings({ ...settings, email: e.target.value })}
+              required
+              type="email"
+              value={settings.email}
+            />
+          </Field>
+          <Field className="admin-form-grid__wide" label="Physical Address" required>
+            <input
+              onChange={(e) => setSettings({ ...settings, address: e.target.value })}
+              required
+              value={settings.address}
+            />
+          </Field>
+          <Field className="admin-form-grid__wide" label="Company Logo URL or Path">
+            <input
+              onChange={(e) => setSettings({ ...settings, logo: e.target.value })}
+              value={settings.logo}
+            />
+          </Field>
+        </div>
+
+        <div className="admin-form-section__title" style={{ marginTop: "1.5rem" }}>
+          <h3>SEO &amp; Metadata</h3>
+          <p>Optimize search engine appearance and sharing previews.</p>
+        </div>
+        <div className="admin-form-grid">
+          <Field className="admin-form-grid__wide" label="SEO Title">
+            <input
+              onChange={(e) => setSettings({ ...settings, seoTitle: e.target.value })}
+              value={settings.seoTitle ?? ""}
+            />
+          </Field>
+          <Field className="admin-form-grid__wide" label="SEO Meta Description">
+            <textarea
+              onChange={(e) => setSettings({ ...settings, seoDescription: e.target.value })}
+              rows={2}
+              value={settings.seoDescription ?? ""}
+            />
+          </Field>
+        </div>
+
+        <div className="admin-form-section__title" style={{ marginTop: "1.5rem" }}>
+          <h3>Footer Social Media Links &amp; Visibility</h3>
+          <p>Customize profile URLs and select which social media icons to show or hide in the website footer.</p>
+        </div>
+
+        <div className="admin-social-grid">
+          {DEFAULT_SOCIAL_PLATFORMS.map((platform) => {
+            const item = settings.socials?.[platform.id] ?? {
+              url: platform.url,
+              hidden: platform.hidden,
+            };
+            return (
+              <div className="admin-social-card" key={platform.id}>
+                <div className="admin-social-card__top">
+                  <span className="admin-social-card__badge-title">
+                    <strong>{platform.name}</strong>
+                  </span>
+                  <span
+                    className={`admin-social-status ${item.hidden ? "admin-social-status--hidden" : "admin-social-status--visible"}`}
+                  >
+                    {item.hidden ? "Hidden in footer" : "Visible in footer"}
+                  </span>
+                </div>
+
+                <div className="admin-social-card__fields">
+                  <label className="admin-social-field">
+                    <span>Profile URL:</span>
+                    <input
+                      onChange={(e) => updateSocial(platform.id, { url: e.target.value })}
+                      placeholder={`https://${platform.id}.com/...`}
+                      type="url"
+                      value={item.url}
+                    />
+                  </label>
+
+                  <label className="admin-social-checkbox-label">
+                    <input
+                      checked={item.hidden}
+                      onChange={(e) => updateSocial(platform.id, { hidden: e.target.checked })}
+                      type="checkbox"
+                    />
+                    <span>Hide {platform.name} icon from footer</span>
+                  </label>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {statusMessage ? (
+          <p aria-live="polite" className="admin-settings-message" style={{ marginTop: "1rem" }}>
+            {statusMessage}
+          </p>
+        ) : null}
+
+        <div className="admin-form-actions" style={{ marginTop: "1.25rem" }}>
+          <button className="admin-button admin-button--primary" disabled={saving} type="submit">
+            {saving ? "Saving…" : "Save settings & update website"}
+          </button>
+        </div>
+      </form>
+    </>
   );
 }

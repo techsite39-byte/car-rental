@@ -79,7 +79,7 @@ consistent between the two files.
 
 | Frontend host (Next.js server runtime) | Purpose |
 | --- | --- |
-| `BOOKING_API_URL` | Backend origin, for example the HTTPS Render service origin. Required in production; localhost is used only when unset outside production. |
+| `BOOKING_API_URL` | Backend origin. Set to `https://car-rental-api-a891.onrender.com` on the production frontend host; localhost is used only when unset outside production. |
 | `ADMIN_EMAIL` | Keep aligned with the backend bootstrap email when using shared environment groups; the frontend authenticates against MongoDB accounts and does not use this value directly. |
 | `ADMIN_API_TOKEN` | Same value as the backend setting, for server-to-server admin API calls. |
 | `ADMIN_SESSION_SECRET` | Same value as the backend setting, for signing/verifying admin sessions. |

@@ -21,7 +21,24 @@ export function DealsSection() {
     adminRepositories.deals,
     seedDeals.map((deal) => ({ ...deal, slug: deal.id, active: true })),
   );
-  const deals = managedDeals.filter(({ active }) => active);
+  const [remoteDeals, setRemoteDeals] = useState<typeof seedDeals | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/deals")
+      .then((res) => res.json())
+      .then((data) => {
+        if (active && Array.isArray(data?.deals) && data.deals.length > 0) {
+          setRemoteDeals(data.deals);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const deals = remoteDeals ?? managedDeals.filter(({ active }) => active);
 
   const updateNavigation = useCallback(() => {
     const viewport = viewportRef.current;

@@ -87,7 +87,7 @@ export function HomeVideoHero() {
         ref={videoRef}
         tabIndex={-1}
       >
-        <source src="/hero1.mp4" type="video/mp4" />
+        <source src="/hero1.webm" type="video/webm" />
       </video>
       <div className="home-video-hero__copy">
         <h1 className="home-video-hero__heading">

@@ -153,9 +153,6 @@ export function AdminShell({ children }: { children: ReactNode }) {
               </form>
               <div className="admin-auth-links">
                 <Link href="/admin/forgot-password">Forgot password?</Link>
-                <button className="admin-google-button" onClick={() => setAuthError("Google sign-in is unavailable until GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are configured.")} type="button">
-                  Continue with Google
-                </button>
               </div>
               <Link href="/">Back to website</Link>
             </section>

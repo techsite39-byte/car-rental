@@ -21,29 +21,50 @@ export function ContactForm() {
     vehicle ? `I would like to enquire about ${vehicle}.` : "",
   );
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [received, setReceived] = useState(false);
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
+    setSubmitting(true);
     try {
-      adminRepositories.enquiries.save({
-        id: createRecordId("enquiry"),
-        name: name.trim(),
-        email: email.trim(),
-        ...(phone.trim() ? { phone: phone.trim() } : {}),
-        subject: subject.trim(),
-        message: message.trim(),
-        submittedAt: new Date().toISOString(),
-        status: "new",
+      const response = await fetch("/api/enquiries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: name.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
+          subject: subject.trim(),
+          message: message.trim(),
+        }),
       });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(data?.error ?? "Unable to submit your enquiry.");
+      }
+      try {
+        adminRepositories.enquiries.save({
+          id: data?.id || createRecordId("enquiry"),
+          name: name.trim(),
+          email: email.trim(),
+          ...(phone.trim() ? { phone: phone.trim() } : {}),
+          subject: subject.trim(),
+          message: message.trim(),
+          submittedAt: new Date().toISOString(),
+          status: "new",
+        });
+      } catch {}
       setReceived(true);
     } catch (cause) {
       setError(
         cause instanceof Error
           ? cause.message
-          : "Unable to save your message in this browser.",
+          : "Unable to submit your message. Please try again.",
       );
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -54,8 +75,7 @@ export function ContactForm() {
           <p>EPICDRIVE CAR RENTALS · MADURAI</p>
           <h1>Let&apos;s plan your next journey.</h1>
           <span>
-            Share a few details and our team can follow up. This local
-            prototype does not send email or messages.
+            Share a few details and our team will follow up promptly.
           </span>
           <div>
             <a href={`tel:${siteConfig.contact.phone.replace(/[^\d+]/g, "")}`}>
@@ -78,8 +98,8 @@ export function ContactForm() {
             <div className="contact-success" role="status">
               <strong>Message received.</strong>
               <span>
-                Your enquiry is saved in this browser and is not sent to a
-                concierge. No booking or reservation has been confirmed.
+                Your enquiry has been submitted successfully to our team. We will
+                contact you shortly.
               </span>
               <Link href="/">Return to EPICDRIVE</Link>
             </div>
@@ -87,32 +107,61 @@ export function ContactForm() {
             <form className="contact-form" onSubmit={submit}>
               <label>
                 <span>Name</span>
-                <input autoComplete="name" onChange={(event) => setName(event.target.value)} required value={name} />
+                <input
+                  autoComplete="name"
+                  onChange={(event) => setName(event.target.value)}
+                  required
+                  value={name}
+                />
               </label>
               <label>
                 <span>Email</span>
-                <input autoComplete="email" onChange={(event) => setEmail(event.target.value)} required type="email" value={email} />
+                <input
+                  autoComplete="email"
+                  onChange={(event) => setEmail(event.target.value)}
+                  required
+                  type="email"
+                  value={email}
+                />
               </label>
               <label>
                 <span>Phone (optional)</span>
-                <input autoComplete="tel" onChange={(event) => setPhone(event.target.value)} type="tel" value={phone} />
+                <input
+                  autoComplete="tel"
+                  onChange={(event) => setPhone(event.target.value)}
+                  type="tel"
+                  value={phone}
+                />
               </label>
               <label>
-                <span>Subject or enquiry type</span>
-                <input onChange={(event) => setSubject(event.target.value)} required value={subject} />
+                <span>Subject</span>
+                <input
+                  onChange={(event) => setSubject(event.target.value)}
+                  required
+                  value={subject}
+                />
               </label>
               <label className="contact-form__wide">
                 <span>Message</span>
-                <textarea onChange={(event) => setMessage(event.target.value)} required rows={6} value={message} />
+                <textarea
+                  onChange={(event) => setMessage(event.target.value)}
+                  required
+                  rows={4}
+                  value={message}
+                />
               </label>
-              {error ? <p className="contact-form__error" role="alert">{error}</p> : null}
-              <button className="button button--primary button--lg contact-form__submit" type="submit">
-                Send enquiry <span aria-hidden="true">↗</span>
+              {error ? (
+                <p className="contact-form__error" role="alert">
+                  {error}
+                </p>
+              ) : null}
+              <button
+                className="contact-submit"
+                disabled={submitting}
+                type="submit"
+              >
+                {submitting ? "Sending..." : "Send enquiry"}
               </button>
-              <p className="contact-form__disclaimer">
-                Saved only in this browser. This prototype does not email your
-                enquiry or confirm a booking.
-              </p>
             </form>
           )}
         </section>

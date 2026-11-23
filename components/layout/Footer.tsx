@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo, useSyncExternalStore } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import {
@@ -12,6 +13,13 @@ import {
   Phone,
 } from "lucide-react";
 import { siteConfig } from "@/data/site";
+import {
+  DEFAULT_SOCIAL_PLATFORMS,
+  SETTINGS_STORAGE_KEY,
+  SETTINGS_CHANGE_EVENT,
+  type SocialPlatformConfig,
+  type SocialPlatformId,
+} from "@/lib/admin-data";
 import "./Footer.css";
 
 type SocialIconProps = { size?: number };
@@ -64,8 +72,77 @@ function PinterestIcon({ size = 15 }: SocialIconProps) {
   );
 }
 
+const SOCIAL_ICONS: Record<SocialPlatformId, (props: SocialIconProps) => React.JSX.Element> = {
+  x: XIcon,
+  facebook: FacebookIcon,
+  instagram: InstagramIcon,
+  youtube: YoutubeIcon,
+  linkedin: LinkedinIcon,
+  pinterest: PinterestIcon,
+};
+
+let cachedRawSocials: string | null = null;
+let cachedSocialsSnapshot: SocialPlatformConfig[] = DEFAULT_SOCIAL_PLATFORMS;
+
+function getSocialsSnapshot(): SocialPlatformConfig[] {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (raw === cachedRawSocials) {
+      return cachedSocialsSnapshot;
+    }
+    cachedRawSocials = raw;
+    if (!raw) {
+      cachedSocialsSnapshot = DEFAULT_SOCIAL_PLATFORMS;
+      return cachedSocialsSnapshot;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || !("socials" in parsed)) {
+      cachedSocialsSnapshot = DEFAULT_SOCIAL_PLATFORMS;
+      return cachedSocialsSnapshot;
+    }
+    const socials = (parsed as { socials?: Record<string, { url?: string; hidden?: boolean }> }).socials;
+    if (!socials || typeof socials !== "object") {
+      cachedSocialsSnapshot = DEFAULT_SOCIAL_PLATFORMS;
+      return cachedSocialsSnapshot;
+    }
+    cachedSocialsSnapshot = DEFAULT_SOCIAL_PLATFORMS.map((platform) => {
+      const custom = socials[platform.id];
+      if (!custom) return platform;
+      return {
+        ...platform,
+        url: typeof custom.url === "string" && custom.url.trim() ? custom.url.trim() : platform.url,
+        hidden: Boolean(custom.hidden),
+      };
+    });
+    return cachedSocialsSnapshot;
+  } catch {
+    cachedSocialsSnapshot = DEFAULT_SOCIAL_PLATFORMS;
+    return cachedSocialsSnapshot;
+  }
+}
+
+function useFooterSocials(): SocialPlatformConfig[] {
+  return useSyncExternalStore(
+    (onStoreChange) => {
+      window.addEventListener("storage", onStoreChange);
+      window.addEventListener(SETTINGS_CHANGE_EVENT, onStoreChange);
+      return () => {
+        window.removeEventListener("storage", onStoreChange);
+        window.removeEventListener(SETTINGS_CHANGE_EVENT, onStoreChange);
+      };
+    },
+    getSocialsSnapshot,
+    () => DEFAULT_SOCIAL_PLATFORMS,
+  );
+}
+
 export function Footer() {
   const currentYear = 2026;
+  const socials = useFooterSocials();
+  const visibleSocials = useMemo(
+    () => socials.filter((platform) => !platform.hidden),
+    [socials],
+  );
 
   function scrollToTop() {
     const reducedMotion = window.matchMedia(
@@ -101,26 +178,26 @@ export function Footer() {
             Discover the freedom of the road with {siteConfig.brand.name}.
             Premium, well-maintained self-drive cars with transparent pricing and doorstep delivery.
           </p>
-          <nav aria-label="Social media" className="footer-socials">
-            <a aria-label="X (Twitter)" className="footer-social-link" href="#" rel="noopener noreferrer" title="X (Twitter)">
-              <XIcon />
-            </a>
-            <a aria-label="Facebook" className="footer-social-link" href="#" rel="noopener noreferrer" title="Facebook">
-              <FacebookIcon />
-            </a>
-            <a aria-label="Instagram" className="footer-social-link" href={siteConfig.contact.instagram} rel="noopener noreferrer" target="_blank" title="Instagram">
-              <InstagramIcon />
-            </a>
-            <a aria-label="YouTube" className="footer-social-link" href="#" rel="noopener noreferrer" title="YouTube">
-              <YoutubeIcon />
-            </a>
-            <a aria-label="LinkedIn" className="footer-social-link" href="#" rel="noopener noreferrer" title="LinkedIn">
-              <LinkedinIcon />
-            </a>
-            <a aria-label="Pinterest" className="footer-social-link" href="#" rel="noopener noreferrer" title="Pinterest">
-              <PinterestIcon />
-            </a>
-          </nav>
+          {visibleSocials.length > 0 ? (
+            <nav aria-label="Social media" className="footer-socials">
+              {visibleSocials.map((platform) => {
+                const IconComponent = SOCIAL_ICONS[platform.id];
+                return (
+                  <a
+                    aria-label={platform.name}
+                    className="footer-social-link"
+                    href={platform.url}
+                    key={platform.id}
+                    rel="noopener noreferrer"
+                    target="_blank"
+                    title={platform.name}
+                  >
+                    <IconComponent />
+                  </a>
+                );
+              })}
+            </nav>
+          ) : null}
         </div>
 
         <div className="footer-v-divider" aria-hidden="true" />

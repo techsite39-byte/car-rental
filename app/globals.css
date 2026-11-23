@@ -5222,7 +5222,8 @@ button {
 }
 
 .footer-social-link svg {
-  color: var(--accent);
+  color: #ffffff;
+  fill: currentColor;
 }
 
 .footer-column__note {

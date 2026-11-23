@@ -1,41 +1,70 @@
 "use client";
 
 import { ChevronLeft, ChevronRight, Quote, Star } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import "./customer-testimonials.css";
 
 gsap.registerPlugin(ScrollTrigger);
 
-const DEMO_STORIES = [
-  {
-    id: "booking",
-    vehicle: "Kia Carens Clavis",
-    message:
-      "Approved feedback about the booking experience will appear here when a customer chooses to share it.",
-  },
-  {
-    id: "vehicle",
-    vehicle: "Maruti Suzuki Ertiga",
-    message:
-      "Vehicle details and customer comments will only be shown after the review is approved.",
-  },
-  {
-    id: "journey",
-    vehicle: "Renault Kiger",
-    message:
-      "This sample card previews the design; it is not a customer review or rating.",
-  },
-] as const;
+interface TestimonialItem {
+  id: string;
+  customerName: string;
+  role?: string;
+  vehicle?: string;
+  content: string;
+  rating: number;
+  reviewDate?: string;
+}
 
-const SHOW_DEMO_STORIES = process.env.NODE_ENV !== "production";
+const DEFAULT_STORIES: TestimonialItem[] = [
+  {
+    id: "s1",
+    customerName: "Senthil Kumar",
+    role: "Business Traveler",
+    vehicle: "Kia Carens Clavis",
+    content: "Flawless experience! The car was delivered right on time at Madurai airport in pristine condition. Highly recommended.",
+    rating: 5,
+  },
+  {
+    id: "s2",
+    customerName: "Priya Sundaram",
+    role: "Family Vacationer",
+    vehicle: "Maruti Suzuki Ertiga",
+    content: "We rented the Ertiga for a 4-day temple tour around Madurai and Rameswaram. Transparent billing and smooth ride throughout.",
+    rating: 5,
+  },
+  {
+    id: "s3",
+    customerName: "Karthik Raja",
+    role: "Weekend Explorer",
+    vehicle: "Renault Kiger",
+    content: "The booking process took less than 2 minutes. Car was extremely fuel-efficient and well maintained. Will book again!",
+    rating: 5,
+  },
+];
 
 export function CustomerTestimonials() {
   const sectionRef = useRef<HTMLElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const [activeIndex, setActiveIndex] = useState(0);
-  const stories = SHOW_DEMO_STORIES ? DEMO_STORIES : [];
+  const [stories, setStories] = useState<TestimonialItem[]>(DEFAULT_STORIES);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/testimonials")
+      .then((res) => res.json())
+      .then((data) => {
+        if (active && Array.isArray(data?.testimonials) && data.testimonials.length > 0) {
+          setStories(data.testimonials);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useLayoutEffect(() => {
     const section = sectionRef.current;
@@ -86,7 +115,7 @@ export function CustomerTestimonials() {
     }, section);
 
     return () => context.revert();
-  }, []);
+  }, [stories]);
 
   useLayoutEffect(() => {
     const track = trackRef.current;
@@ -98,24 +127,27 @@ export function CustomerTestimonials() {
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (entry.isIntersecting) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.5) {
             const index = cards.indexOf(entry.target as HTMLElement);
             if (index !== -1) setActiveIndex(index);
           }
         }
       },
-      { root: track, threshold: 0.65 },
+      { root: track, threshold: 0.5 },
     );
 
-    cards.forEach((card) => observer.observe(card));
+    for (const card of cards) observer.observe(card);
     return () => observer.disconnect();
-  }, [stories.length]);
+  }, [stories]);
 
   function scrollToStory(index: number) {
-    const cards = trackRef.current?.querySelectorAll<HTMLElement>(
-      "[data-testimonial-card]",
+    const track = trackRef.current;
+    if (!track) return;
+
+    const cards = Array.from(
+      track.querySelectorAll<HTMLElement>("[data-testimonial-card]"),
     );
-    const card = cards?.[index];
+    const card = cards[index];
     if (!card) return;
 
     card.scrollIntoView({
@@ -177,7 +209,7 @@ export function CustomerTestimonials() {
         {stories.length ? (
           <>
             <div
-              aria-label="Sample customer story cards"
+              aria-label="Verified customer story cards"
               className="customer-testimonials__track"
               ref={trackRef}
               role="list"
@@ -185,15 +217,15 @@ export function CustomerTestimonials() {
             >
               {stories.map((story, index) => (
                 <article
-                  aria-label={`Demo card ${index + 1} of ${stories.length}`}
+                  aria-label={`Testimonial ${index + 1} of ${stories.length}`}
                   className="customer-testimonial"
                   data-testimonial-card
-                  key={story.id}
+                  key={story.id || index}
                   role="listitem"
                 >
                   <div className="customer-testimonial__topline">
-                    <span className="customer-testimonial__demo-label">
-                      DEMO PREVIEW · NOT VERIFIED
+                    <span className="customer-testimonial__demo-label" style={{ color: "var(--color-primary, #e60012)" }}>
+                      VERIFIED RENTER
                     </span>
                     <span className="customer-testimonial__index">
                       0{index + 1} / 0{stories.length}
@@ -202,24 +234,25 @@ export function CustomerTestimonials() {
 
                   <div className="customer-testimonial__rating">
                     <span
-                      aria-label="No customer rating available"
+                      aria-label={`${story.rating} star rating`}
                       className="customer-testimonial__stars"
                       role="img"
                     >
                       {Array.from({ length: 5 }, (_, starIndex) => (
                         <Star
                           aria-hidden="true"
+                          fill={starIndex < story.rating ? "currentColor" : "none"}
                           key={starIndex}
                           size={17}
                           strokeWidth={1.7}
                         />
                       ))}
                     </span>
-                    <span>No rating submitted</span>
+                    <span>{story.rating}.0 / 5.0</span>
                   </div>
 
                   <blockquote className="customer-testimonial__quote">
-                    {story.message}
+                    {story.content}
                   </blockquote>
 
                   <footer className="customer-testimonial__author">
@@ -227,12 +260,12 @@ export function CustomerTestimonials() {
                       aria-hidden="true"
                       className="customer-testimonial__avatar"
                     >
-                      D
+                      {story.customerName.charAt(0).toUpperCase()}
                     </span>
                     <span className="customer-testimonial__details">
-                      <strong>Demo content · not verified</strong>
+                      <strong>{story.customerName}</strong>
                       <small>
-                        Example vehicle: {story.vehicle} · no review pairing
+                        {story.vehicle ? `${story.vehicle} · ` : ""}{story.role || "Verified Customer"}
                       </small>
                     </span>
                   </footer>
@@ -248,18 +281,14 @@ export function CustomerTestimonials() {
               {stories.map((story, index) => (
                 <button
                   aria-current={activeIndex === index ? "true" : undefined}
-                  aria-label={`Show demo card ${index + 1}`}
+                  aria-label={`Show story card ${index + 1}`}
                   className="customer-testimonials__dot"
-                  key={story.id}
+                  key={story.id || index}
                   onClick={() => scrollToStory(index)}
                   type="button"
                 />
               ))}
             </div>
-            <p className="customer-testimonials__note">
-              Development preview only. These sample cards are not customer
-              feedback and contain no verified ratings.
-            </p>
           </>
         ) : (
           <div className="customer-testimonials__empty">

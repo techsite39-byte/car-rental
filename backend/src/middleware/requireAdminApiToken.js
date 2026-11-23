@@ -2,9 +2,9 @@ import { timingSafeEqual } from "node:crypto";
 
 function requireAdminApiToken(req, res, next) {
   const expected = process.env.ADMIN_API_TOKEN?.trim();
-  const provided = req.get("X-Admin-API-Key") ?? "";
+  const provided = (req.get("x-admin-api-token") || req.get("X-Admin-API-Key") || "").trim();
   if (!expected) {
-    return res.status(503).json({ error: "Fleet administration is not configured." });
+    return res.status(503).json({ error: "Admin administration is not configured." });
   }
   const expectedBuffer = Buffer.from(expected);
   const providedBuffer = Buffer.from(provided);

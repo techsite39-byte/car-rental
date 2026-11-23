@@ -241,3 +241,31 @@ export const adminRepositories: {
 export function createRecordId(prefix: string) {
   return `${prefix}-${crypto.randomUUID()}`;
 }
+
+export type SocialPlatformId =
+  | "x"
+  | "facebook"
+  | "instagram"
+  | "youtube"
+  | "linkedin"
+  | "pinterest";
+
+export interface SocialPlatformConfig {
+  id: SocialPlatformId;
+  name: string;
+  url: string;
+  hidden: boolean;
+}
+
+export const DEFAULT_SOCIAL_PLATFORMS: SocialPlatformConfig[] = [
+  { id: "x", name: "X (Twitter)", url: "https://x.com", hidden: false },
+  { id: "facebook", name: "Facebook", url: "https://facebook.com", hidden: false },
+  { id: "instagram", name: "Instagram", url: "https://www.instagram.com/epicdrive.in/", hidden: false },
+  { id: "youtube", name: "YouTube", url: "https://youtube.com", hidden: false },
+  { id: "linkedin", name: "LinkedIn", url: "https://linkedin.com", hidden: false },
+  { id: "pinterest", name: "Pinterest", url: "https://pinterest.com", hidden: false },
+];
+
+export const SETTINGS_STORAGE_KEY = "epicdrive-admin-settings-v2";
+export const SETTINGS_CHANGE_EVENT = "epicdrive-admin-settings";
+

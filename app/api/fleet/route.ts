@@ -5,8 +5,10 @@ import {
   BACKEND_API_URL_ERROR,
   getBackendApiUrl,
 } from "@/lib/backend-api-url";
+import seedVehicles from "@/data/vehicles.json";
 
 const REQUEST_TIMEOUT_MS = 12_000;
+const GET_TIMEOUT_MS = 2_500;
 const MAX_BODY_LENGTH = 12_000;
 
 async function backendRequest(
@@ -18,6 +20,12 @@ async function backendRequest(
 ) {
   const url = getBackendApiUrl(path);
   if (!url) {
+    if (method === "GET" && !admin) {
+      return NextResponse.json(
+        { vehicles: seedVehicles },
+        { status: 200, headers: { "Cache-Control": cacheControl } },
+      );
+    }
     return NextResponse.json(
       { error: BACKEND_API_URL_ERROR },
       { status: 503 },
@@ -42,9 +50,15 @@ async function backendRequest(
       ...(body !== undefined ? { body } : {}),
       cache: "force-cache",
       redirect: "error",
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(method === "GET" ? GET_TIMEOUT_MS : REQUEST_TIMEOUT_MS),
     });
     const payload: unknown = await response.json().catch(() => null);
+    if (!response.ok && method === "GET" && !admin) {
+      return NextResponse.json(
+        { vehicles: seedVehicles },
+        { status: 200, headers: { "Cache-Control": cacheControl } },
+      );
+    }
     if (method !== "GET" && response.ok) {
       revalidateTag("fleet", { expire: 0 });
     }
@@ -55,6 +69,12 @@ async function backendRequest(
       { status: response.status, headers: { "Cache-Control": cacheControl } },
     );
   } catch {
+    if (method === "GET" && !admin) {
+      return NextResponse.json(
+        { vehicles: seedVehicles },
+        { status: 200, headers: { "Cache-Control": cacheControl } },
+      );
+    }
     return NextResponse.json(
       { error: "Fleet data is temporarily unavailable." },
       { status: 503 },

@@ -1,12 +1,11 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { CarsRentalPage, type RentalSearchParams } from "@/components/cars-rental/CarsRentalPage";
 
 export const metadata: Metadata = {
   title: "Cars for Rent — EPICDRIVE",
   description: "Browse available self-drive cars and book your next EPICDRIVE journey.",
 };
-
-export const instant = false;
 
 type SearchParams = Record<string, string | string[] | undefined>;
 
@@ -28,5 +27,9 @@ export default async function CarsRentalRoute({ searchParams }: { searchParams: 
     dealType: first(params.dealType),
   };
 
-  return <CarsRentalPage search={search} />;
+  return (
+    <Suspense fallback={null}>
+      <CarsRentalPage search={search} />
+    </Suspense>
+  );
 }

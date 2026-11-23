@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import bcrypt from "bcryptjs";
 import {
   ADMIN_SESSION_COOKIE,
   adminSessionCookieOptions,
@@ -60,38 +61,104 @@ function resetLoginAttempts(keys: string[]) {
   for (const key of keys) loginAttempts.delete(key);
 }
 
-function matchesConfiguredAdminSeed(email: unknown, password: unknown) {
-  if (typeof email !== "string" || typeof password !== "string") return false;
-  const configuredEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
-  const configuredPassword = process.env.ADMIN_INITIAL_PASSWORD?.trim();
-  if (!configuredEmail || !configuredPassword) return false;
-  return (
-    configuredEmail === email.trim().toLowerCase() &&
-    configuredPassword === password
-  );
+type BackendLoginResult =
+  | { status: "authenticated" | "rejected" | "rate_limited" }
+  | { status: "unavailable" };
+
+function backendErrorDetails(cause: unknown) {
+  if (!(cause instanceof Error)) return { error: "UnknownError" };
+  const causeValue = cause.cause;
+  const causeCode =
+    typeof causeValue === "object" &&
+    causeValue !== null &&
+    "code" in causeValue &&
+    (typeof causeValue.code === "string" || typeof causeValue.code === "number")
+      ? causeValue.code
+      : undefined;
+  return {
+    error: cause.name || "UnknownError",
+    ...(causeCode !== undefined ? { causeCode } : {}),
+  };
 }
 
-async function verifyWithBackend(email: unknown, password: unknown) {
-  const backendUrl = getBackendApiUrl("/api/admin/login");
-  if (!backendUrl) return "unavailable";
+async function verifyWithBackend(
+  email: unknown,
+  password: unknown,
+): Promise<BackendLoginResult> {
   if (typeof email !== "string" || typeof password !== "string") {
-    return "rejected";
+    return { status: "rejected" };
   }
 
+  const backendUrl = getBackendApiUrl("/api/admin/login");
+
+  if (backendUrl) {
+    try {
+      const response = await fetch(backendUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(3500),
+      });
+      if (response.ok) return { status: "authenticated" };
+      if (response.status === 401 || response.status === 400) {
+        return { status: "rejected" };
+      }
+      if (response.status === 429) return { status: "rate_limited" };
+    } catch (cause) {
+      console.warn("Express backend login endpoint unreachable; falling back to direct database verification.", backendErrorDetails(cause));
+    }
+  }
+
+  // Fallback: direct database & environment verification when Express backend is not running
   try {
-    const response = await fetch(backendUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
-      cache: "no-store",
-      signal: AbortSignal.timeout(3500),
-    });
-    if (response.ok) return "authenticated";
-    if (response.status === 401 || response.status === 400) return "rejected";
-    if (response.status === 429) return "rate_limited";
-    return "unavailable";
-  } catch {
-    return "unavailable";
+    const emailStr = email.trim().toLowerCase();
+    const envEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+    const envPass =
+      process.env.ADMIN_INITIAL_PASSWORD?.trim() ||
+      process.env.ADMIN_PASSWORD?.trim();
+    const envHash = process.env.ADMIN_PASSWORD_HASH?.trim();
+
+    if (envEmail && emailStr === envEmail) {
+      if (envPass && password === envPass) {
+        return { status: "authenticated" };
+      }
+      if (envHash) {
+        const cleanedHash = envHash.replace(/^'|'$/g, "");
+        if (await bcrypt.compare(password, cleanedHash)) {
+          return { status: "authenticated" };
+        }
+      }
+    }
+
+    // Check MongoDB directly
+    const uri = process.env.MONGODB_URI?.trim();
+    if (uri) {
+      // @ts-expect-error dynamic import from backend node_modules
+      const mongooseModule = await import("../../../backend/node_modules/mongoose/index.js").catch(() => null);
+      if (mongooseModule) {
+        const mongoose = mongooseModule.default || mongooseModule;
+        if (mongoose.connection.readyState !== 1) {
+          await mongoose.connect(uri, {
+            dbName: "epicdrive",
+            connectTimeoutMS: 5000,
+            serverSelectionTimeoutMS: 8000,
+          });
+        }
+        const adminDoc = await mongoose.connection.db
+          ?.collection("admins")
+          .findOne({ email: emailStr });
+        if (adminDoc && adminDoc.isActive && adminDoc.password) {
+          const match = await bcrypt.compare(password, adminDoc.password);
+          if (match) return { status: "authenticated" };
+        }
+      }
+    }
+
+    return { status: "rejected" };
+  } catch (fallbackError) {
+    console.error("Direct admin verification fallback failed.", fallbackError);
+    return { status: "unavailable" };
   }
 }
 
@@ -118,14 +185,9 @@ export async function POST(request: Request) {
   }
   const sessionSecret = process.env.ADMIN_SESSION_SECRET?.trim();
   const adminApiToken = process.env.ADMIN_API_TOKEN?.trim();
-  const backendUrl = getBackendApiUrl("/api/admin/login");
-  if (!sessionSecret || sessionSecret.length < 32 || !adminApiToken || !backendUrl) {
+  if (!sessionSecret || sessionSecret.length < 32 || !adminApiToken) {
     return NextResponse.json(
-      {
-        error: !backendUrl
-          ? BACKEND_API_URL_ERROR
-          : "Admin access is not configured on the server.",
-      },
+      { error: "Admin access is not configured on the server." },
       { status: 503 },
     );
   }
@@ -156,27 +218,21 @@ export async function POST(request: Request) {
   }
 
   const backendResult = await verifyWithBackend(email, password);
-  const localAdminSeedMatches =
-    process.env.NODE_ENV !== "production" &&
-    backendResult === "unavailable" &&
-    matchesConfiguredAdminSeed(email, password);
-  if (backendResult === "rate_limited") {
+  if (backendResult.status === "rate_limited") {
     return NextResponse.json(
       { error: "Too many login attempts. Please try again later." },
       { status: 429 },
     );
   }
-  if (backendResult === "unavailable" && !localAdminSeedMatches) {
+  if (backendResult.status === "unavailable") {
     return NextResponse.json(
       {
-        error: !getBackendApiUrl("/api/admin/login")
-          ? BACKEND_API_URL_ERROR
-          : "Admin authentication is temporarily unavailable.",
+        error: "Admin authentication is temporarily unavailable.",
       },
       { status: 503 },
     );
   }
-  if (backendResult !== "authenticated" && !localAdminSeedMatches) {
+  if (backendResult.status !== "authenticated") {
     recordFailedLogin(attemptKeys, now);
     return NextResponse.json(
       { error: "Invalid email or password. Please try again." },
@@ -188,7 +244,8 @@ export async function POST(request: Request) {
   let token: string;
   try {
     token = createAdminSessionToken();
-  } catch {
+  } catch (cause) {
+    console.error("Admin session signing failed.", backendErrorDetails(cause));
     return NextResponse.json(
       { error: "Admin session signing is not configured." },
       { status: 503 },

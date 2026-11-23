@@ -6,6 +6,13 @@ import { errorHandler } from "./middleware/errorHandler.js";
 import fleetRoutes from "./routes/fleetRoutes.js";
 import bookingRoutes from "./routes/bookingRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
+import {
+  listPublicDeals,
+  createPublicEnquiry,
+  listPublicTestimonials,
+  listPublicGallery,
+  getPublicSettings,
+} from "./controllers/adminController.js";
 
 function configuredFrontendOrigins() {
   const value = process.env.FRONTEND_URL?.trim();
@@ -56,7 +63,7 @@ function createApp() {
         }
         return callback(new Error("Not allowed by CORS."));
       },
-      methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+      methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
       allowedHeaders: [
         "Authorization",
         "Content-Type",
@@ -67,7 +74,7 @@ function createApp() {
       maxAge: 600,
     }),
   );
-  app.use(express.json({ limit: "12kb", strict: true }));
+  app.use(express.json({ limit: "100kb", strict: true }));
 
   app.get("/api/health", (_req, res) => {
     const databaseConnected = isDatabaseReady();
@@ -76,9 +83,19 @@ function createApp() {
       databaseConnected,
     });
   });
+
+  // Public APIs for website
+  app.get("/api/deals", listPublicDeals);
+  app.post("/api/enquiries", createPublicEnquiry);
+  app.get("/api/testimonials", listPublicTestimonials);
+  app.get("/api/gallery", listPublicGallery);
+  app.get("/api/settings", getPublicSettings);
+
+  // Core & Admin APIs
   app.use("/api/bookings", bookingRoutes);
   app.use("/api/fleet", fleetRoutes);
   app.use("/api/admin", adminRoutes);
+
   app.use((_req, res) => res.status(404).json({ error: "Endpoint not found." }));
   app.use(errorHandler);
 
