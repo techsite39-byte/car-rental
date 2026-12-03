@@ -14,6 +14,10 @@ import {
   createDeal,
   updateDeal,
   deleteDeal,
+  listFollowUps,
+  createFollowUp,
+  updateFollowUp,
+  deleteFollowUp,
   listEnquiries,
   updateEnquiryStatus,
   deleteEnquiry,
@@ -28,6 +32,13 @@ import {
   getSettings,
   updateSettings,
 } from "../controllers/adminController.js";
+import {
+  listFollowUpReports,
+  createFollowUpReport,
+  getFollowUpReport,
+  downloadFollowUpReport,
+  deleteFollowUpReport,
+} from "../controllers/followUpReportController.js";
 import { requireAdminApiToken } from "../middleware/requireAdminApiToken.js";
 
 const adminRoutes = Router();
@@ -66,6 +77,20 @@ adminRoutes.get("/deals", requireAdminApiToken, listDeals);
 adminRoutes.post("/deals", requireAdminApiToken, createDeal);
 adminRoutes.patch("/deals/:id", requireAdminApiToken, updateDeal);
 adminRoutes.delete("/deals/:id", requireAdminApiToken, deleteDeal);
+
+// Follow-ups
+adminRoutes.get("/follow-ups", requireAdminApiToken, listFollowUps);
+adminRoutes.post("/follow-ups", requireAdminApiToken, createFollowUp);
+adminRoutes.patch("/follow-ups/:id", requireAdminApiToken, updateFollowUp);
+adminRoutes.put("/follow-ups/:id", requireAdminApiToken, updateFollowUp);
+adminRoutes.delete("/follow-ups/:id", requireAdminApiToken, deleteFollowUp);
+
+// Follow-up reports
+adminRoutes.get("/follow-up-reports", requireAdminApiToken, listFollowUpReports);
+adminRoutes.post("/follow-up-reports", requireAdminApiToken, createFollowUpReport);
+adminRoutes.get("/follow-up-reports/:id/download", requireAdminApiToken, downloadFollowUpReport);
+adminRoutes.get("/follow-up-reports/:id", requireAdminApiToken, getFollowUpReport);
+adminRoutes.delete("/follow-up-reports/:id", requireAdminApiToken, deleteFollowUpReport);
 
 // Enquiries
 adminRoutes.get("/enquiries", requireAdminApiToken, listEnquiries);

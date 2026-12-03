@@ -134,8 +134,7 @@ async function verifyWithBackend(
     // Check MongoDB directly
     const uri = process.env.MONGODB_URI?.trim();
     if (uri) {
-      // @ts-expect-error dynamic import from backend node_modules
-      const mongooseModule = await import("../../../backend/node_modules/mongoose/index.js").catch(() => null);
+      const mongooseModule = await import("../../../../backend/node_modules/mongoose/index.js").catch(() => null);
       if (mongooseModule) {
         const mongoose = mongooseModule.default || mongooseModule;
         if (mongoose.connection.readyState !== 1) {

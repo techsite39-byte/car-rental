@@ -6,6 +6,8 @@ import Booking from "../models/Booking.js";
 import Customer from "../models/Customer.js";
 import Deal from "../models/Deal.js";
 import Enquiry from "../models/Enquiry.js";
+import FollowUp from "../models/FollowUp.js";
+import FollowUpCounter from "../models/FollowUpCounter.js";
 import FleetVehicle from "../models/FleetVehicle.js";
 import Gallery from "../models/Gallery.js";
 import Payment from "../models/Payment.js";
@@ -589,6 +591,203 @@ async function deleteDeal(req, res) {
 }
 
 // -------------------------------------------------------------
+// FOLLOW-UPS MANAGEMENT
+// -------------------------------------------------------------
+const FOLLOW_UP_SOURCES = ["WhatsApp", "Instagram", "Mobile", "Referrals"];
+
+function parseFollowUpDate(value, label) {
+  if (value === undefined || value === null || value === "") return null;
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) throw new Error(`${label} must be a valid date.`);
+  return date;
+}
+
+function validateFollowUpInput(input) {
+  const customerName = typeof input?.customerName === "string" ? input.customerName.trim() : "";
+  const leadSource = typeof input?.leadSource === "string" ? input.leadSource.trim() : "";
+  const mobileNumber = typeof input?.mobileNumber === "string"
+    ? input.mobileNumber.trim()
+    : input?.mobileNumber == null
+      ? ""
+      : null;
+  const customerReply = typeof input?.customerReply === "string" ? input.customerReply.trim() : "";
+  const followUpDate = parseFollowUpDate(input?.followUpDate, "Follow-up date");
+  const notes = typeof input?.notes === "string" ? input.notes.trim() : "";
+  const digits = typeof mobileNumber === "string" ? mobileNumber.replace(/\D/g, "") : "";
+
+  if (!customerName || customerName.length > 120) throw new Error("Customer name is required and must be 120 characters or fewer.");
+  if (!FOLLOW_UP_SOURCES.includes(leadSource)) throw new Error("Choose a valid lead source.");
+  if (mobileNumber === null || (mobileNumber && (!/^\+?[\d\s()-]{7,24}$/.test(mobileNumber) || digits.length < 7 || digits.length > 15))) {
+    throw new Error("Enter a valid mobile number with 7 to 15 digits.");
+  }
+  if (!customerReply || customerReply.length > 3000) throw new Error("Customer reply is required and must be 3000 characters or fewer.");
+  if (!followUpDate) throw new Error("Follow-up date is required.");
+  if (notes.length > 3000) throw new Error("Notes must be 3000 characters or fewer.");
+
+  return { customerName, leadSource, mobileNumber, customerReply, followUpDate, notes };
+}
+
+function escapedRegex(value) {
+  return new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+}
+
+function serializeFollowUp(followUp) {
+  const record = typeof followUp.toObject === "function" ? followUp.toObject() : followUp;
+  return {
+    id: String(record._id),
+    serialNumber: record.serialNumber,
+    customerName: record.customerName,
+    leadSource: record.leadSource,
+    mobileNumber: record.mobileNumber ?? "",
+    customerReply: record.customerReply,
+    followUpDate: record.followUpDate,
+    notes: record.notes ?? "",
+    createdBy: record.createdBy ? String(record.createdBy) : null,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+async function nextFollowUpSerialNumber() {
+  const latest = await FollowUp.findOne()
+    .sort({ serialNumber: -1 })
+    .select("serialNumber")
+    .lean();
+  const sequenceFloor = latest?.serialNumber ?? 0;
+  try {
+    await FollowUpCounter.updateOne(
+      { _id: "followups" },
+      { $max: { sequence: sequenceFloor } },
+      { upsert: true },
+    );
+  } catch (error) {
+    if (error?.code !== 11000) throw error;
+    await FollowUpCounter.updateOne(
+      { _id: "followups" },
+      { $max: { sequence: sequenceFloor } },
+    );
+  }
+  const counter = await FollowUpCounter.findOneAndUpdate(
+    { _id: "followups" },
+    { $inc: { sequence: 1 } },
+    { new: true },
+  );
+  if (!counter) throw new Error("Unable to allocate a follow-up serial number.");
+  return counter.sequence;
+}
+
+async function listFollowUps(req, res) {
+  if (!authorizedAdminRequest(req)) return res.status(401).json({ error: "Admin authorization required." });
+  if (!isDatabaseReady()) return res.status(503).json({ error: "Database unavailable." });
+
+  const query = {};
+  if (FOLLOW_UP_SOURCES.includes(req.query.source)) query.leadSource = req.query.source;
+  if (req.query.from || req.query.to) {
+    query.followUpDate = {};
+    if (req.query.from) query.followUpDate.$gte = new Date(req.query.from);
+    if (req.query.to) query.followUpDate.$lt = new Date(req.query.to);
+    if (Object.values(query.followUpDate).some((date) => Number.isNaN(date.getTime()))) {
+      return res.status(400).json({ error: "Date filters must be valid dates." });
+    }
+  }
+  const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 120) : "";
+  if (search) {
+    const regex = escapedRegex(search);
+    query.$or = [
+      { customerName: regex },
+      { mobileNumber: regex },
+      { customerReply: regex },
+      { notes: regex },
+    ];
+  }
+
+  const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 10));
+  const sortBy = req.query.sortBy === "createdAt" ? "createdAt" : "followUpDate";
+  const sortDirection = req.query.sortDirection === "asc" ? 1 : -1;
+  const [records, total, sourceCounts] = await Promise.all([
+    FollowUp.find(query).sort({ [sortBy]: sortDirection, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+    FollowUp.countDocuments(query),
+    FollowUp.aggregate([{ $group: { _id: "$leadSource", count: { $sum: 1 } } }]),
+  ]);
+  const counts = Object.fromEntries(sourceCounts.map(({ _id, count }) => [_id, count]));
+  return res.json({
+    followUps: records.map(serializeFollowUp),
+    total,
+    page,
+    pages: Math.ceil(total / limit),
+    stats: {
+      total: Object.values(counts).reduce((sum, count) => sum + count, 0),
+      bySource: Object.fromEntries(FOLLOW_UP_SOURCES.map((source) => [source, counts[source] ?? 0])),
+    },
+  });
+}
+
+async function createFollowUp(req, res) {
+  if (!authorizedAdminRequest(req)) return res.status(401).json({ error: "Admin authorization required." });
+  if (!isDatabaseReady()) return res.status(503).json({ error: "Database unavailable." });
+  let input;
+  try {
+    input = validateFollowUpInput(req.body);
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+
+  const submissionId = typeof req.body?.submissionId === "string"
+    ? req.body.submissionId.trim()
+    : "";
+  if (submissionId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(submissionId)) {
+    return res.status(400).json({ error: "Follow-up submission identifier is invalid." });
+  }
+  if (submissionId) {
+    const existing = await FollowUp.findOne({ submissionId });
+    if (existing) return res.json({ followUp: serializeFollowUp(existing) });
+  }
+
+  const serialNumber = await nextFollowUpSerialNumber();
+  try {
+    const followUp = await FollowUp.create({
+      ...input,
+      serialNumber,
+      ...(submissionId ? { submissionId } : {}),
+    });
+    return res.status(201).json({ followUp: serializeFollowUp(followUp) });
+  } catch (error) {
+    if (error?.code === 11000 && submissionId) {
+      const existing = await FollowUp.findOne({ submissionId });
+      if (existing) return res.json({ followUp: serializeFollowUp(existing) });
+    }
+    if (error?.code === 11000) {
+      return res.status(409).json({ error: "Unable to allocate a unique follow-up serial number. Please retry." });
+    }
+    throw error;
+  }
+}
+
+async function updateFollowUp(req, res) {
+  if (!authorizedAdminRequest(req)) return res.status(401).json({ error: "Admin authorization required." });
+  if (!isDatabaseReady()) return res.status(503).json({ error: "Database unavailable." });
+  const followUp = await FollowUp.findById(req.params.id);
+  if (!followUp) return res.status(404).json({ error: "Follow-up not found." });
+  let input;
+  try {
+    input = validateFollowUpInput({ ...followUp.toObject(), ...req.body });
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+  Object.assign(followUp, input);
+  await followUp.save();
+  return res.json({ followUp: serializeFollowUp(followUp) });
+}
+
+async function deleteFollowUp(req, res) {
+  if (!authorizedAdminRequest(req)) return res.status(401).json({ error: "Admin authorization required." });
+  if (!isDatabaseReady()) return res.status(503).json({ error: "Database unavailable." });
+  const followUp = await FollowUp.findByIdAndDelete(req.params.id);
+  if (!followUp) return res.status(404).json({ error: "Follow-up not found." });
+  return res.json({ deleted: true });
+}
+
 // ENQUIRIES MANAGEMENT
 // -------------------------------------------------------------
 async function listEnquiries(req, res) {
@@ -940,6 +1139,11 @@ export {
   createDeal,
   updateDeal,
   deleteDeal,
+  listFollowUps,
+  createFollowUp,
+  updateFollowUp,
+  deleteFollowUp,
+  validateFollowUpInput,
   listEnquiries,
   createPublicEnquiry,
   updateEnquiryStatus,

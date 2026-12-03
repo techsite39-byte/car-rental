@@ -70,7 +70,7 @@ test("Enquiry submission validates required fields", async () => {
   }
 });
 
-test("Admin endpoints reject unauthenticated access across all 9 sections", async () => {
+test("Admin endpoints reject unauthenticated access across all sections", async () => {
   const app = createApp();
   const server = app.listen(0);
   const { port } = server.address();
@@ -80,6 +80,10 @@ test("Admin endpoints reject unauthenticated access across all 9 sections", asyn
       "/api/admin/bookings",
       "/api/admin/customers",
       "/api/admin/deals",
+      "/api/admin/follow-ups",
+      "/api/admin/follow-up-reports",
+      "/api/admin/follow-up-reports/507f1f77bcf86cd799439011",
+      "/api/admin/follow-up-reports/507f1f77bcf86cd799439011/download",
       "/api/admin/enquiries",
       "/api/admin/testimonials",
       "/api/admin/gallery",
@@ -90,6 +94,13 @@ test("Admin endpoints reject unauthenticated access across all 9 sections", asyn
       const res = await fetch(`http://127.0.0.1:${port}${ep}`);
       assert.equal(res.status, 401, `Expected 401 on ${ep}`);
     }
+
+    const reportCreate = await fetch(`http://127.0.0.1:${port}/api/admin/follow-up-reports`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reportType: "daily", selectedDate: "2026-12-03" }),
+    });
+    assert.equal(reportCreate.status, 401);
   } finally {
     server.close();
   }

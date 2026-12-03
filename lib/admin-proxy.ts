@@ -11,6 +11,7 @@ async function dispatchLocalBackend(
     method?: string;
     body?: unknown;
     searchParams?: URLSearchParams;
+    responseType?: "json" | "binary";
   },
 ) {
   try {
@@ -19,8 +20,7 @@ async function dispatchLocalBackend(
       return NextResponse.json({ error: "MONGODB_URI is not configured." }, { status: 503 });
     }
 
-    // @ts-expect-error dynamic import from backend node_modules
-    const mongooseModule = await import("../../backend/node_modules/mongoose/index.js").catch(() => null);
+    const mongooseModule = await import("../backend/node_modules/mongoose/index.js").catch(() => null);
     if (!mongooseModule) {
       return NextResponse.json({ error: "Database driver unavailable." }, { status: 503 });
     }
@@ -52,9 +52,28 @@ async function dispatchLocalBackend(
 
     let statusCode = 200;
     let responseData: unknown = { error: "Endpoint not found." };
+    const responseHeaders = new Headers();
     const res = {
       status(c: number) {
         statusCode = c;
+        return res;
+      },
+      set(nameOrHeaders: string | Record<string, string>, value?: string) {
+        if (typeof nameOrHeaders === "string" && value !== undefined) {
+          responseHeaders.set(nameOrHeaders, value);
+        } else if (typeof nameOrHeaders !== "string") {
+          Object.entries(nameOrHeaders).forEach(([name, headerValue]) => {
+            responseHeaders.set(name, headerValue);
+          });
+        }
+        return res;
+      },
+      setHeader(name: string, value: string) {
+        responseHeaders.set(name, value);
+        return res;
+      },
+      send(data: unknown) {
+        responseData = data;
         return res;
       },
       json(d: unknown) {
@@ -95,6 +114,18 @@ async function dispatchLocalBackend(
         else if (!id && method === "POST") await adminController.createDeal(req, res);
         else if (id && method === "PATCH") await adminController.updateDeal(req, res);
         else if (id && method === "DELETE") await adminController.deleteDeal(req, res);
+      } else if (resource === "follow-ups") {
+        if (!id && method === "GET") await adminController.listFollowUps(req, res);
+        else if (!id && method === "POST") await adminController.createFollowUp(req, res);
+        else if (id && ["PATCH", "PUT"].includes(method)) await adminController.updateFollowUp(req, res);
+        else if (id && method === "DELETE") await adminController.deleteFollowUp(req, res);
+      } else if (resource === "follow-up-reports") {
+        const reports = await import("../backend/src/controllers/followUpReportController.js");
+        if (!id && method === "GET") await reports.listFollowUpReports(req, res);
+        else if (!id && method === "POST") await reports.createFollowUpReport(req, res);
+        else if (id && subAction === "download" && method === "GET") await reports.downloadFollowUpReport(req, res);
+        else if (id && method === "GET") await reports.getFollowUpReport(req, res);
+        else if (id && method === "DELETE") await reports.deleteFollowUpReport(req, res);
       } else if (resource === "enquiries") {
         if (!id && method === "GET") await adminController.listEnquiries(req, res);
         else if (id && method === "PATCH") await adminController.updateEnquiryStatus(req, res);
@@ -115,6 +146,12 @@ async function dispatchLocalBackend(
       }
     }
 
+    if (responseData instanceof Uint8Array) {
+      return new NextResponse(new Uint8Array(responseData), {
+        status: statusCode,
+        headers: responseHeaders,
+      });
+    }
     return NextResponse.json(responseData, { status: statusCode });
   } catch (err: unknown) {
     console.error("Local backend dispatcher error.", err);
@@ -131,6 +168,7 @@ export async function proxyAdminBackend(
     method?: string;
     body?: unknown;
     searchParams?: URLSearchParams;
+    responseType?: "json" | "binary";
   },
 ) {
   if (!(await hasAdminSession())) {
@@ -167,6 +205,17 @@ export async function proxyAdminBackend(
 
     try {
       const response = await fetch(backendUrl, init);
+      if (options?.responseType === "binary") {
+        const headers = new Headers();
+        for (const name of ["content-type", "content-disposition", "cache-control"]) {
+          const value = response.headers.get(name);
+          if (value) headers.set(name, value);
+        }
+        return new NextResponse(await response.arrayBuffer(), {
+          status: response.status,
+          headers,
+        });
+      }
       const payload = await response.json().catch(() => ({}));
       return NextResponse.json(payload, { status: response.status });
     } catch {
