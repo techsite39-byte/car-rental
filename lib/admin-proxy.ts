@@ -15,23 +15,21 @@ async function dispatchLocalBackend(
   },
 ) {
   try {
-    const uri = process.env.MONGODB_URI?.trim();
-    if (!uri) {
-      return NextResponse.json({ error: "MONGODB_URI is not configured." }, { status: 503 });
-    }
-
-    const mongooseModule = await import("../backend/node_modules/mongoose/index.js").catch(() => null);
-    if (!mongooseModule) {
-      return NextResponse.json({ error: "Database driver unavailable." }, { status: 503 });
-    }
-
-    const mongoose = mongooseModule.default || mongooseModule;
-    if (mongoose.connection.readyState !== 1) {
-      await mongoose.connect(uri, {
-        dbName: "epicdrive",
-        connectTimeoutMS: 5000,
-        serverSelectionTimeoutMS: 10_000,
+    const { connectDatabase } = await import("../backend/src/config/database.js");
+    try {
+      await connectDatabase();
+    } catch (error: unknown) {
+      const cause = error instanceof Error ? error : undefined;
+      const code =
+        cause && "code" in cause &&
+        (typeof cause.code === "string" || typeof cause.code === "number")
+          ? cause.code
+          : undefined;
+      console.error("Local backend database connection failed.", {
+        error: cause?.name ?? "UnknownError",
+        ...(code !== undefined ? { code } : {}),
       });
+      return NextResponse.json({ error: "Database unavailable." }, { status: 503 });
     }
 
     const adminController = await import("../backend/src/controllers/adminController.js");
@@ -154,9 +152,18 @@ async function dispatchLocalBackend(
     }
     return NextResponse.json(responseData, { status: statusCode });
   } catch (err: unknown) {
-    console.error("Local backend dispatcher error.", err);
+    const cause = err instanceof Error ? err : undefined;
+    const code =
+      cause && "code" in cause &&
+      (typeof cause.code === "string" || typeof cause.code === "number")
+        ? cause.code
+        : undefined;
+    console.error("Local backend dispatcher error.", {
+      error: cause?.name ?? "UnknownError",
+      ...(code !== undefined ? { code } : {}),
+    });
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Internal fallback error." },
+      { error: "An unexpected server error occurred." },
       { status: 500 },
     );
   }
